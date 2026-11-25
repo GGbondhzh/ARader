@@ -1,0 +1,140 @@
+# Runs on Windows PowerShell 5.1 and 7 (keep ASCII): the Codex write sandbox could not start pwsh.
+# What is known, what is pending, where to look next. Data: ledger.jsonl (append-only, last row per key wins).
+#   ./tools/knowledge.ps1                          brief for the start of a run
+#   ./tools/knowledge.ps1 -Find video,render       ledger + notes + local skills
+#   ./tools/knowledge.ps1 -Plan 10                 split a review budget over sources
+#   ./tools/knowledge.ps1 -Add @{url='..';source='V2EX';status='read';note='..'}
+[CmdletBinding(DefaultParameterSetName = 'Brief')]
+param(
+    [Parameter(ParameterSetName = 'Find', Mandatory)] [string[]] $Find,
+    [Parameter(ParameterSetName = 'Plan', Mandatory)] [ValidateRange(1, 200)] [int] $Plan,
+    [Parameter(ParameterSetName = 'Add', Mandatory)] [hashtable] $Add,
+    [string] $Root,
+    [datetime] $Today = (Get-Date)
+)
+$ErrorActionPreference = 'Stop'
+if (!$Root) { $Root = Split-Path $PSScriptRoot -Parent }   # 5.1 -File leaves it empty in param()
+$file = Join-Path $Root 'ledger.jsonl'
+$statuses = 'seen', 'read', 'tried', 'adopted', 'parked', 'rejected', 'blocked'
+
+function Get-LeadKey([string] $Url) {
+    if ($Url -match '(?:arxiv\.org/(?:abs|pdf|html)|huggingface\.co/papers)/(\d{4}\.\d{4,5})') { return "paper:$($Matches[1])" }
+    if ($Url -match '^https?://(?:www\.)?github\.com/([^/?#]+)/([^/?#]+)') { return "gh:$($Matches[1])/$($Matches[2] -replace '\.git$')".ToLowerInvariant() }
+    $u = [uri] $Url
+    if (!$u.IsAbsoluteUri -or $u.Scheme -notin 'http', 'https') { throw "Need an http(s) url: $Url" }
+    $query = @($u.Query.TrimStart('?') -split '&' | Where-Object { $_ -and $_ -notmatch '^(utm_|ref=|share|spm)' } | Sort-Object) -join '&'
+    ($u.Host -replace '^www\.').ToLowerInvariant() + $u.AbsolutePath.TrimEnd('/') + $(if ($query) { "?$query" })
+}
+
+$n = 0
+$rows = @(if (Test-Path -LiteralPath $file) {
+    foreach ($line in [IO.File]::ReadAllLines($file)) {
+        $n++
+        if ($line.Trim()) { try { $line | ConvertFrom-Json } catch { throw "ledger.jsonl line $n is not valid JSON" } }
+    }
+})
+$latest = [ordered]@{}
+$i = 0
+foreach ($r in $rows) { $r | Add-Member -NotePropertyName seq -NotePropertyValue ($i++) -Force; $latest[[string] $r.key] = $r }
+
+# Useful = changed a decision. Last 10 finished leads per source; smoothing covers small samples.
+function Get-SourceScore {
+    $finished = @($latest.Values | Where-Object status -ne 'seen')
+    foreach ($g in $latest.Values | Group-Object source) {
+        $recent = @($finished | Where-Object source -eq $g.Name | Sort-Object date, seq | Select-Object -Last 10)
+        $useful = @($recent | Where-Object changed).Count
+        [pscustomobject]@{
+            Source = $g.Name; Reviewed = $recent.Count; Useful = $useful
+            Blocked = @($recent | Where-Object status -eq 'blocked').Count
+            Weight = [math]::Round(($useful + 1) / ($recent.Count + 2), 2)
+            Last = ($g.Group.date | Sort-Object | Select-Object -Last 1)
+        }
+    }
+}
+
+switch ($PSCmdlet.ParameterSetName) {
+    'Add' {
+        $extra = @($Add.Keys | Where-Object { $_ -notin 'url', 'source', 'via', 'status', 'note', 'changed', 'reopen', 'due', 'method' })
+        if ($extra) { throw "Unknown fields: $($extra -join ', ')" }
+        if ($Add.status -notin $statuses) { throw "status must be one of: $($statuses -join ', ')" }
+        if (!$Add.note) { throw 'note required: what was learned, or why it was not.' }
+        if ($Add.status -in 'parked', 'blocked' -and !$Add.reopen -and !$Add.due) { throw "$($Add.status) needs reopen (condition) or due (date)." }
+        if ($Add.due) { $null = [datetime]::ParseExact($Add.due, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture) }
+        $key = Get-LeadKey $Add.url
+        $source = $Add.source
+        $viaKey = $null
+        if ($Add.via) {                       # credit goes to the entry that led here
+            $viaKey = Get-LeadKey $Add.via
+            if (!$latest.Contains($viaKey)) { throw "via is not in the ledger yet: $viaKey" }
+            $source = $latest[$viaKey].source
+        }
+        if ($latest.Contains($key)) {
+            $source = $latest[$key].source    # first discoverer keeps the credit
+            if (!$viaKey) { $viaKey = $latest[$key].via }
+        }
+        if (!$source) { throw 'source or via required.' }
+        $row = [ordered]@{ date = $Today.ToString('yyyy-MM-dd'); key = $key; url = $Add.url; source = $source; via = $viaKey
+            status = $Add.status; changed = $Add.changed; note = $Add.note; reopen = $Add.reopen; due = $Add.due; method = $Add.method }
+        $out = [ordered]@{}
+        foreach ($k in $row.Keys) { if ($row[$k]) { $out[$k] = $row[$k] } }
+        [IO.File]::AppendAllText($file, (($out | ConvertTo-Json -Compress) + "`n"))
+        [pscustomobject] $out
+    }
+    'Plan' {
+        $scores = @(Get-SourceScore)
+        $explore = [int][math]::Max(1, [math]::Round($Plan / 5))
+        $known = $Plan - $explore
+        $sum = ($scores | Measure-Object Weight -Sum).Sum
+        $parts = @(foreach ($s in $scores) {
+            $exact = $known * $s.Weight / $sum
+            [pscustomobject]@{ Source = $s.Source; Slots = [int][math]::Floor($exact); Rest = $exact - [math]::Floor($exact); Weight = $s.Weight; Reviewed = $s.Reviewed; Last = $s.Last }
+        })
+        if ($parts) {
+            $left = $known - ($parts | Measure-Object Slots -Sum).Sum
+            # Ties go to the source looked at longest ago.
+            if ($left) { $parts | Sort-Object @{ e = 'Rest'; Descending = $true }, Last, Source | Select-Object -First $left | ForEach-Object { $_.Slots++ } }
+        } else { $explore = $Plan }
+        $parts | Where-Object Slots | Sort-Object @{ e = 'Slots'; Descending = $true }, Source | Select-Object Source, Slots, Weight, Reviewed
+        $stale = @($scores | Where-Object { $_.Last -and [datetime] $_.Last -lt $Today.AddDays(-14) } | Sort-Object Last | Select-Object -First 5 -ExpandProperty Source)
+        $label = '(new source' + $(if ($stale) { ', or idle 14+ days: ' + ($stale -join ', ') }) + ')'
+        [pscustomobject]@{ Source = $label; Slots = $explore; Weight = $null; Reviewed = 0 }
+    }
+    'Find' {
+        $pattern = ($Find | ForEach-Object { [regex]::Escape($_) }) -join '|'
+        $latest.Values | Where-Object { "$($_.key) $($_.source) $($_.note) $($_.reopen) $($_.changed)" -match $pattern } |
+            ForEach-Object { "ledger  [$($_.status)] $($_.key) | $($_.note)" + $(if ($_.reopen) { " | reopen: $($_.reopen)" }) }
+        $docs = @('CATALOG.md', 'SOURCES.md', 'DEPENDENCIES.md', 'NEXT.md' | ForEach-Object { Join-Path $Root $_ }) +
+            @(Get-ChildItem (Join-Path $Root 'runs') -Filter *.md -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object FullName)
+        $docs = @($docs | Where-Object { Test-Path -LiteralPath $_ })
+        if ($docs) {
+            Select-String -LiteralPath $docs -Pattern $pattern -Encoding UTF8 | Select-Object -First 15 | ForEach-Object {
+                $t = $_.Line.Trim(); if ($t.Length -gt 140) { $t = $t.Substring(0, 140) + '...' }
+                "note    $($_.Path.Substring($Root.TrimEnd("\", "/").Length + 1)):$($_.LineNumber) $t" }
+        }
+        $inventory = Join-Path $Root 'tools/inventory.ps1'
+        if (Test-Path -LiteralPath $inventory) { & $inventory -Query $Find | ForEach-Object { "skill   $($_.Name) ($($_.Scope), $($_.ExpectedFor))" } | Sort-Object -Unique }
+    }
+    'Brief' {
+        $day = $Today.ToString('yyyy-MM-dd')
+        "ledger: $($latest.Count) leads; " + (($latest.Values | Group-Object status | Sort-Object Name | ForEach-Object { "$($_.Name) $($_.Count)" }) -join ', ')
+        'sources (weight = useful share, smoothed; top 12):'
+        Get-SourceScore | Sort-Object @{ e = 'Weight'; Descending = $true }, Source | Select-Object -First 12 | ForEach-Object { "  $($_.Weight)  $($_.Source)  reviewed $($_.Reviewed) useful $($_.Useful) blocked $($_.Blocked) last $($_.Last)" }
+        $seen = @($latest.Values | Where-Object status -eq 'seen')
+        "to follow ($($seen.Count), oldest 8):"; $seen | Select-Object -First 8 | ForEach-Object { "  $($_.url) | $($_.note)" }
+        $due = @($latest.Values | Where-Object { $_.due -and $_.due -le $day })
+        "due for another look ($($due.Count), oldest 8):"; $due | Sort-Object due | Select-Object -First 8 | ForEach-Object { "  $($_.url) | $($_.note)" }
+        $stuck = @($rows | Where-Object { $_.status -eq 'blocked' -and $_.method } | Group-Object key, method |
+            Where-Object { $_.Count -ge 2 -and $latest[[string] $_.Group[0].key].status -eq 'blocked' })
+        "change method (same method blocked twice): $($stuck.Count)"; $stuck | Select-Object -First 8 | ForEach-Object { "  $($_.Name)" }
+        'machine:'
+        $gpu = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+        if ($gpu) { "  gpu $(& $gpu.Source --query-gpu=name,memory.total,memory.free --format=csv,noheader)" } else { '  gpu: nvidia-smi not found' }
+        "  disk free $([math]::Round(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Root))).AvailableFreeSpace / 1GB)) GB"
+        foreach ($t in 'git', 'node', 'python', 'uv', 'ffmpeg') {
+            $p = (Get-Command $t -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+            $state = if (!$p) { 'missing' } elseif ($p -match 'codex-runtimes|\\\.codex\\|\\OpenAI\\') { "agent-private, not shared: $p" }
+                elseif ($p -match '\\WindowsApps\\python') { "store alias, run it before relying on it: $p" } else { $p }
+            "  $t $state"
+        }
+    }
+}

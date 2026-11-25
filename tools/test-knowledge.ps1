@@ -1,0 +1,46 @@
+$ErrorActionPreference = 'Stop'
+$k = Join-Path $PSScriptRoot 'knowledge.ps1'
+$root = Join-Path ([IO.Path]::GetTempPath()) ("aaa-k-" + [guid]::NewGuid())
+$null = New-Item -ItemType Directory $root
+$script:fail = 0
+function Check($Name, [bool] $Ok) { "$(if ($Ok) { 'PASS' } else { $script:fail++; 'FAIL' }) $Name" }
+function Add($h) { & $k -Root $root -Add $h }
+function Brief { (& $k -Root $root) -join "`n" }
+function Throws([scriptblock] $b) { try { $null = & $b; $false } catch { $true } }
+try {
+    Check 'empty ledger: brief works and all budget goes to new sources' ((Brief) -match 'ledger: 0' -and @(& $k -Root $root -Plan 5)[0].Slots -eq 5)
+    $a = Add @{ url = 'https://arxiv.org/abs/2611.30962'; source = 'HF'; status = 'read'; note = 'x' }
+    $b = Add @{ url = 'https://huggingface.co/papers/2611.30962'; source = 'Other'; status = 'adopted'; changed = 'y'; note = 'x' }
+    Check 'same paper merges and keeps first source' ($a.key -eq $b.key -and $b.source -eq 'HF')
+    $null = Add @{ url = 'https://v.example/1'; source = 'Video'; status = 'read'; note = 'recommends site' }
+    $c = Add @{ url = 'https://new.example/?utm_source=z'; via = 'https://v.example/1'; status = 'seen'; note = 'follow' }
+    Check 'site found in a video credits the video and is pending' ($c.source -eq 'Video' -and (Brief) -match 'to follow \(1,')
+    Check 'unknown via refused' (Throws { Add @{ url = 'https://q.example'; via = 'https://nope.example'; status = 'seen'; note = 'x' } })
+    Check 'parked without reopen refused' (Throws { Add @{ url = 'https://q.example'; source = 'S'; status = 'parked'; note = 'x' } })
+    Check 'unknown status refused' (Throws { Add @{ url = 'https://q.example'; source = 'S'; status = 'ok'; note = 'x' } })
+    foreach ($i in 1..8) {
+        $null = Add @{ url = "https://good.example/$i"; source = 'Good'; status = 'tried'; changed = 'd'; note = 'x' }
+        $null = Add @{ url = "https://thin.example/$i"; source = 'Thin'; status = 'rejected'; note = 'repost' }
+    }
+    $plan = @(& $k -Root $root -Plan 20)
+    $slot = { param($s) [int]($plan | Where-Object Source -eq $s).Slots }
+    Check 'plan sums to budget' (($plan | Measure-Object Slots -Sum).Sum -eq 20)
+    Check 'thin source gets less than good and cold-start ones' ((& $slot 'Thin') -lt (& $slot 'Good') -and (& $slot 'Thin') -lt (& $slot 'HF'))
+    Check 'new sources keep a fifth' ($plan[-1].Slots -eq 4)
+    foreach ($i in 1..2) { $null = Add @{ url = "https://zero.example/$i"; source = 'Zero'; status = 'rejected'; note = 'x' } }
+    foreach ($i in 1..3) { $null = Add @{ url = "https://third.example/$i"; source = 'Third'; status = 'read'; note = 'x'; changed = $(if ($i -eq 1) { 'd' }) } }
+    $plan = @(& $k -Root $root -Plan 200)
+    Check 'one useful of three outranks zero of two' ((& $slot 'Third') -gt (& $slot 'Zero'))
+    Check 'idle sources return through the explore share' ((& $k -Root $root -Today (Get-Date).AddDays(30) -Plan 20)[-1].Source -match 'idle')
+    foreach ($i in 1..2) { $null = Add @{ url = 'https://b.example'; source = 'B'; status = 'blocked'; method = 'webfetch'; reopen = 'other client'; note = '403' } }
+    Check 'second identical failure asks for another method' ((Brief) -match 'blocked twice\): 1')
+    $null = Add @{ url = 'https://b.example'; source = 'B'; status = 'read'; method = 'api'; note = 'ok' }
+    Check 'flag clears once another method works' ((Brief) -match 'blocked twice\): 0')
+    $null = Add @{ url = 'https://d.example'; source = 'B'; status = 'parked'; due = '2026-01-01'; note = 'later' }
+    Check 'due item surfaces' ((Brief) -match 'due for another look \(1,')
+    foreach ($i in 1..300) { [IO.File]::AppendAllText("$root/ledger.jsonl", (@{ date = '2026-01-01'; key = "o$i"; url = "https://o.example/$i"; source = "Old$i"; status = 'seen'; note = 'n' } | ConvertTo-Json -Compress) + "`n") }
+    Check 'brief stays under 60 lines with 300 old leads' (@(& $k -Root $root).Count -lt 60)
+    [IO.File]::AppendAllText("$root/ledger.jsonl", "broken`n")
+    Check 'corrupt ledger fails loudly' (Throws { & $k -Root $root })
+} finally { Remove-Item -LiteralPath $root -Recurse -Force }
+if ($script:fail) { throw "$script:fail failed" }
