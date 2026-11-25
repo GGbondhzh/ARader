@@ -81,7 +81,10 @@ switch ($PSCmdlet.ParameterSetName) {
         [pscustomobject] $out
     }
     'Plan' {
-        $scores = @(Get-SourceScore)
+        $all = @(Get-SourceScore)
+        # A source nobody has managed to read competes only for the explore share.
+        $scores = @($all | Where-Object { $_.Reviewed -eq 0 -or $_.Blocked -lt $_.Reviewed })
+        $shut = @($all | Where-Object { $_.Reviewed -and $_.Blocked -eq $_.Reviewed } | ForEach-Object Source)
         $explore = [int][math]::Max(1, [math]::Round($Plan / 5))
         $known = $Plan - $explore
         $sum = ($scores | Measure-Object Weight -Sum).Sum
@@ -96,7 +99,7 @@ switch ($PSCmdlet.ParameterSetName) {
         } else { $explore = $Plan }
         $parts | Where-Object Slots | Sort-Object @{ e = 'Slots'; Descending = $true }, Source | Select-Object Source, Slots, Weight, Reviewed
         $stale = @($scores | Where-Object { $_.Last -and [datetime] $_.Last -lt $Today.AddDays(-14) } | Sort-Object Last | Select-Object -First 5 -ExpandProperty Source)
-        $label = '(new source' + $(if ($stale) { ', or idle 14+ days: ' + ($stale -join ', ') }) + ')'
+        $label = '(new source' + $(if ($shut) { ', or another way into: ' + (($shut | Select-Object -First 5) -join ', ') }) + $(if ($stale) { ', or idle 14+ days: ' + ($stale -join ', ') }) + ')'
         [pscustomobject]@{ Source = $label; Slots = $explore; Weight = $null; Reviewed = 0 }
     }
     'Find' {
