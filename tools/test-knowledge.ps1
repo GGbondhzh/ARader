@@ -15,6 +15,9 @@ try {
     $null = Add @{ url = 'https://v.example/1'; source = 'Video'; status = 'read'; note = 'recommends site' }
     $c = Add @{ url = 'https://new.example/?utm_source=z'; via = 'https://v.example/1'; status = 'seen'; note = 'follow' }
     Check 'site found in a video credits the video and is pending' ($c.source -eq 'Video' -and (Brief) -match 'to follow \(1,')
+    $null = Add @{ url = 'https://chain.example'; source = 'Chain'; status = 'read'; note = 'x' }
+    foreach ($i in 1..3) { $null = Add @{ url = "https://chain.example/$i"; via = 'https://chain.example'; status = 'read'; note = 'x'; changed = $(if ($i -eq 3) { 'd' }) } }
+    Check 'following links counts as one entry, useful if any hop was' ((Brief) -match '0\.67  Chain  reviewed 1 useful 1')
     Check 'unknown via refused' (Throws { Add @{ url = 'https://q.example'; via = 'https://nope.example'; status = 'seen'; note = 'x' } })
     Check 'parked without reopen refused' (Throws { Add @{ url = 'https://q.example'; source = 'S'; status = 'parked'; note = 'x' } })
     Check 'unknown status refused' (Throws { Add @{ url = 'https://q.example'; source = 'S'; status = 'ok'; note = 'x' } })

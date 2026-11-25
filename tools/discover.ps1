@@ -12,6 +12,13 @@ $start = $Since.ToUniversalTime()
 $end = $Until.ToUniversalTime()
 
 function Read-Feed([string] $Uri) {
+    # Windows PowerShell lacks HTTP retries and guesses a legacy encoding for JSON without a charset.
+    if ($PSVersionTable.PSVersion.Major -eq 5) {
+        $response = Invoke-WebRequest -Uri $Uri -TimeoutSec 15 -UseBasicParsing
+        $reader = [IO.StreamReader]::new($response.RawContentStream, [Text.Encoding]::UTF8)
+        try { return ConvertFrom-Json -InputObject $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
+    }
     Invoke-RestMethod -Uri $Uri -TimeoutSec 15 -MaximumRetryCount 1 -RetryIntervalSec 1
 }
 
@@ -28,6 +35,8 @@ function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project) {
 }
 
 $successfulFeeds = 0
+# LINQ's stable sort preserves API order for equal timestamps on both PowerShell versions.
+$byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
 foreach ($source in 'Show HN', 'HF Daily Papers', 'V2EX') {
     try {
         $leads = switch ($source) {
@@ -59,9 +68,10 @@ foreach ($source in 'Show HN', 'HF Daily Papers', 'V2EX') {
                 }
             }
         }
+        if ($leads) {
+            [Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime) | Select-Object -First $Limit
+        }
         $successfulFeeds++
-        $leads | Where-Object { $_ } | Sort-Object -Stable -Property TimeUtc -Descending |
-            Select-Object -First $Limit
     } catch {
         Write-Warning "$source unavailable: $($_.Exception.Message)"
     }

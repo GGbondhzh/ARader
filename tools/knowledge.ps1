@@ -37,9 +37,24 @@ $latest = [ordered]@{}
 $i = 0
 foreach ($r in $rows) { $r | Add-Member -NotePropertyName seq -NotePropertyValue ($i++) -Force; $latest[[string] $r.key] = $r }
 
-# Useful = changed a decision. Last 10 finished leads per source; smoothing covers small samples.
+# Useful = changed a decision. One entry plus everything it led to (via) counts once, so following links never costs the source.
+# Last 10 finished entries per source; smoothing covers small samples.
 function Get-SourceScore {
-    $finished = @($latest.Values | Where-Object status -ne 'seen')
+    $chains = @{}
+    foreach ($r in $latest.Values) {
+        $rootKey = [string] $r.key; $hops = 0
+        while ($latest.Contains($rootKey) -and $latest[$rootKey].via -and $hops -lt 10) { $rootKey = [string] $latest[$rootKey].via; $hops++ }
+        if (!$chains.ContainsKey($rootKey)) { $chains[$rootKey] = @() }
+        $chains[$rootKey] += $r
+    }
+    $finished = @(foreach ($c in $chains.Values) {
+        $done = @($c | Where-Object status -ne 'seen')
+        if ($done) {
+            $first = $c | Sort-Object seq | Select-Object -First 1
+            [pscustomobject]@{ source = $first.source; date = ($done.date | Sort-Object | Select-Object -Last 1); seq = ($done.seq | Measure-Object -Maximum).Maximum
+                changed = [bool] @($done | Where-Object changed).Count; status = $(if (@($done | Where-Object status -ne 'blocked').Count) { 'read' } else { 'blocked' }) }
+        }
+    })
     foreach ($g in $latest.Values | Group-Object source) {
         $recent = @($finished | Where-Object source -eq $g.Name | Sort-Object date, seq | Select-Object -Last 10)
         $useful = @($recent | Where-Object changed).Count
