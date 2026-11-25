@@ -126,4 +126,14 @@ Check 'UTF-8 JSON without a charset preserves a Chinese title' {
     $row = @(Run-Collector | Where-Object Url -eq 'https://example.org/v2/z')
     $row.Count -eq 1 -and $row[0].Title -ceq $title
 }
-if ($failures) { throw "$failures of 6 checks failed" }
+Check 'Interest takes two thirds of slots, keeps an unfiltered share, and leaves order by time' {
+    $rows = @(& $Collector -Since $since -Until $until -Limit 3 -Interest 'm,start' -WarningAction SilentlyContinue)
+    foreach ($source in $sources) {   # by link: the previous check renamed one title
+        $got = @($rows | Where-Object Source -eq $source | ForEach-Object { ($_.Url -split '[=/]')[-1] }) -join ','
+        if ($got -cne 'z,m,start') { throw "Got $got" }
+    }
+    $none = @(& $Collector -Since $since -Until $until -Limit 3 -Interest 'nothing' -WarningAction SilentlyContinue)
+    $part = @(& $Collector -Since $since -Until $until -Limit 3 -Interest 'tart' -WarningAction SilentlyContinue)
+    $none.Count -eq 9 -and 'hn-start' -notin $part.Title
+}
+if ($failures) { throw "$failures of 7 checks failed" }

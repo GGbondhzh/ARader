@@ -1,9 +1,13 @@
-# Public discovery feeds. Returns objects; no account, keywords or local state required.
+# Public discovery feeds. Returns objects; no account or local state required.
+# -Interest 'agent','video gen' looks at the whole window (HN: newest 1000) and gives two thirds of each
+# source's slots to titles where a word starts with one of these; the rest stays newest-first, unfiltered.
+# With powershell -File, pass one comma-separated string.
 [CmdletBinding()]
 param(
     [DateTimeOffset] $Until = [DateTimeOffset]::UtcNow,
     [DateTimeOffset] $Since = $Until.AddDays(-1),
-    [ValidateRange(1, 100)] [int] $Limit = 12
+    [ValidateRange(1, 100)] [int] $Limit = 12,
+    [string[]] $Interest = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -34,6 +38,9 @@ function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project) {
     }
 }
 
+$terms = @($Interest -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) })
+$wanted = '(?<![a-z0-9])(?:' + ($terms -join '|') + ')'
+$pool = if ($terms) { 1000 } else { $Limit }
 $successfulFeeds = 0
 # LINQ's stable sort preserves API order for equal timestamps on both PowerShell versions.
 $byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
@@ -43,7 +50,7 @@ foreach ($source in 'Show HN', 'HF Daily Papers', 'V2EX') {
             'Show HN' {
                 $filter = "created_at_i>=$($start.ToUnixTimeSeconds()),created_at_i<$($end.ToUnixTimeSeconds() + 1)"
                 $uri = 'https://hn.algolia.com/api/v1/search_by_date?tags=show_hn&numericFilters=' + [uri]::EscapeDataString($filter)
-                $result = Read-Feed "$uri&hitsPerPage=$Limit"
+                $result = Read-Feed "$uri&hitsPerPage=$pool"
                 foreach ($item in $result.hits) {
                     $time = [DateTimeOffset]::FromUnixTimeSeconds($item.created_at_i)
                     New-Lead $source $time $item.title "https://news.ycombinator.com/item?id=$($item.objectID)" $item.url
@@ -69,7 +76,12 @@ foreach ($source in 'Show HN', 'HF Daily Papers', 'V2EX') {
             }
         }
         if ($leads) {
-            [Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime) | Select-Object -First $Limit
+            $sorted = @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime))
+            if ($terms) {
+                $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($Limit * 2 / 3)))
+                $rest = @($sorted | Where-Object { $_ -notin $match } | Select-Object -First ($Limit - $match.Count))
+                $sorted | Where-Object { $_ -in $match -or $_ -in $rest }
+            } else { $sorted | Select-Object -First $Limit }
         }
         $successfulFeeds++
     } catch {
