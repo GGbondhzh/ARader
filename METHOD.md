@@ -37,6 +37,7 @@
 - 有来历的原件交给 Codex 沙箱跑：`codex exec -s workspace-write`，按需开网络，`-C experiments/<名称>`，派活带防护前言。有来历指官方包源上有持续发布记录和真实用户，或出自知名组织、作者，比如已跑过的 Remotion、HyperFrames、last30days、Agent-Reach。Claude 主会话只读源码、写验收、看产出。
 - 来历不明的发布包或脚本，任何 agent 都不下载运行，只读源码和文档，日报里注明“未实跑”。来历不明包括：项目只有几天、几乎没人用，作者无记录，或只有预编译二进制。想看实际效果时，请用户自己运行。
 - 任何一次被权限分类器拒绝，都不换另一个 agent 去做同一件事。
+- Codex 的 workspace-write 沙箱不能写 `.agents/`（2026-11-27 实测，[记录](experiments/pstack-fv/RESULT.md)）。要装或改项目技能，由 Claude 写入；或者 Codex 先写到 `experiments/<名称>/`，Claude 核对后再复制过去。
 
 **试跑本地模型或工具。**
 1. 从作者仓库和模型卡读许可证、固定版本、下载量、显存需求，对照简报的机器信息。
