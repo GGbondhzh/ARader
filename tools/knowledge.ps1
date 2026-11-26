@@ -148,7 +148,7 @@ switch ($PSCmdlet.ParameterSetName) {
         $gpu = Get-Command nvidia-smi -ErrorAction SilentlyContinue
         if ($gpu) { "  gpu $(& $gpu.Source --query-gpu=name,memory.total,memory.free --format=csv,noheader)" } else { '  gpu: nvidia-smi not found' }
         "  disk free $([math]::Round(([IO.DriveInfo]::new([IO.Path]::GetPathRoot($Root))).AvailableFreeSpace / 1GB)) GB"
-        foreach ($t in 'git', 'node', 'python', 'uv', 'ffmpeg') {
+        foreach ($t in 'git', 'node', 'python', 'uv', 'ffmpeg', 'yt-dlp') {
             $p = (Get-Command $t -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Source
             $state = if (!$p) { 'missing' } elseif ($p -match 'codex-runtimes|\\\.codex\\|\\OpenAI\\') { "agent-private, not shared: $p" }
                 elseif ($p -match '\\WindowsApps\\python') { "store alias, run it before relying on it: $p" } else { $p }
