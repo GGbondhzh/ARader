@@ -2,12 +2,17 @@
 # -Interest 'agent','video gen' looks at the whole window (HN: newest 1000) and gives two thirds of each
 # source's slots to titles where a word starts with one of these; the rest stays newest-first, unfiltered.
 # With powershell -File, pass one comma-separated string.
+# -YouTube (needs yt-dlp) adds YouTube search: each interest word (default 'AI agent') is searched with YouTube's
+# upload-date filter (today when the window is <= 2 days, else this week), then exact upload times are fetched and
+# cut to the window. All YouTube slots are query-matched; the unfiltered share comes from the other sources.
+# Costs about 2-3 s per returned video (2026-11-27: 6 videos in 15 s).
 [CmdletBinding()]
 param(
     [DateTimeOffset] $Until = [DateTimeOffset]::UtcNow,
     [DateTimeOffset] $Since = $Until.AddDays(-1),
     [ValidateRange(1, 100)] [int] $Limit = 12,
-    [string[]] $Interest = @()
+    [string[]] $Interest = @(),
+    [switch] $YouTube
 )
 
 $ErrorActionPreference = 'Stop'
@@ -44,7 +49,9 @@ $pool = if ($terms) { 1000 } else { $Limit }
 $successfulFeeds = 0
 # LINQ's stable sort preserves API order for equal timestamps on both PowerShell versions.
 $byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
-foreach ($source in 'Show HN', 'HF Daily Papers', 'V2EX') {
+$sources = @('Show HN', 'HF Daily Papers', 'V2EX')
+if ($YouTube) { $sources += 'YouTube' }
+foreach ($source in $sources) {
     try {
         $leads = switch ($source) {
             'Show HN' {
@@ -73,6 +80,32 @@ foreach ($source in 'Show HN', 'HF Daily Papers', 'V2EX') {
                     $time = [DateTimeOffset]::FromUnixTimeSeconds($topic.created)
                     New-Lead $source $time $topic.title $topic.url $null
                 }
+            }
+            'YouTube' {
+                if (!(Get-Command yt-dlp -ErrorAction SilentlyContinue)) { throw 'yt-dlp not on PATH; see DEPENDENCIES.md' }
+                # Windows PowerShell 5.1 turns redirected native stderr (yt-dlp warnings) into errors; Stop would abort.
+                $ErrorActionPreference = 'Continue'
+                $filter = if (($end - $start).TotalDays -le 2) { 'EgIIAg%3D%3D' } else { 'EgIIAw%3D%3D' }  # today / this week
+                $queries = if ($Interest) { @($Interest -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @('AI agent') }
+                $per = [math]::Max(2, [math]::Ceiling($Limit / $queries.Count))
+                $seen = @{}
+                $ids = foreach ($q in $queries) {
+                    $u = "https://www.youtube.com/results?search_query=$([uri]::EscapeDataString($q))&sp=$filter"
+                    foreach ($id in (yt-dlp $u --flat-playlist --playlist-end $per --print '%(id)s' 2>$null)) {
+                        if ($id -match '^[\w-]{11}$' -and !$seen[$id]) { $seen[$id] = 1; $id }
+                    }
+                }
+                if ($ids) {
+                    $urls = @($ids | ForEach-Object { "https://www.youtube.com/watch?v=$_" })
+                    $sep = [char]31  # unit separator: channel names and titles can contain '|'
+                    $lines = yt-dlp --skip-download --no-playlist --ignore-errors --print "%(timestamp)s$sep%(id)s$sep%(channel)s$sep%(title)s" @urls 2>$null
+                    foreach ($line in $lines) {
+                        $ts, $id, $ch, $title = $line -split $sep, 4
+                        if ($ts -notmatch '^\d+$') { continue }
+                        New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds([long]$ts)) "$title ($ch)" "https://www.youtube.com/watch?v=$id" $null
+                    }
+                }
+                $ErrorActionPreference = 'Stop'
             }
         }
         if ($leads) {
