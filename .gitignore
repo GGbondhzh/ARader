@@ -1,2 +1,17 @@
 # Links rebuilt by tools/start.ps1
 .claude/skills/
+
+# Restored by uv sync in tools/video; model cache
+tools/video/.venv/
+tools/video/.hf/
+experiments/*/.venv/
+experiments/*/.hf/
+experiments/video-transcribe/out/
+experiments/agent-reach/src/
+experiments/agent-reach/bin/
+experiments/agent-reach/.uv-cache/
+experiments/agent-reach/.uv-python/
+experiments/agent-reach/tmp/
+experiments/agent-reach/profile/
+experiments/agent-reach/out/bili-audio/
+experiments/*/codex*.log
