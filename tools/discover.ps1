@@ -56,13 +56,14 @@ function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project) {
 
 $terms = @($Interest -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ } | ForEach-Object { [regex]::Escape($_) })
 $wanted = '(?<![a-z0-9])(?:' + ($terms -join '|') + ')'
-$pool = if ($terms) { 1000 } else { $Limit }
+# -Limit is per source per day: a 7-day window keeps 7x as many, so older days are not crowded out by the newest
+# (2026-11-27: Harny, a 4-point Show HN from day 5 of a week, fell outside a flat 12). Kept in $take because
+# assigning past 100 to the validated -Limit parameter throws.
+$take = $Limit * [int][math]::Max(1, [math]::Ceiling(($end - $start).TotalDays))
+$pool = if ($terms) { 1000 } else { [math]::Min(1000, $take) }
 $successfulFeeds = 0
 # LINQ's stable sort preserves API order for equal timestamps on both PowerShell versions.
 $byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
-# -Limit is per source per day: a 7-day window keeps 7x as many, so older days are not crowded out by the newest
-# (2026-11-27: Harny, a 4-point Show HN from day 5 of a week, fell outside a flat 12).
-$Limit = $Limit * [math]::Max(1, [math]::Ceiling(($end - $start).TotalDays))
 $sources = @('Show HN', 'HF Daily Papers', 'V2EX')
 if ($HNStories) { $sources += 'HN' }
 if ($YouTube) { $sources += 'YouTube' }
@@ -115,7 +116,7 @@ foreach ($source in $sources) {
                 $ErrorActionPreference = 'Continue'
                 $filter = if (($end - $start).TotalDays -le 2) { 'EgIIAg%3D%3D' } else { 'EgIIAw%3D%3D' }  # today / this week
                 $queries = @($YouTubeQuery -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-                $per = [math]::Max(2, [math]::Ceiling($Limit / $queries.Count))
+                $per = [math]::Max(2, [math]::Ceiling($take / $queries.Count))
                 $seen = @{}
                 $ids = foreach ($q in $queries) {
                     $u = "https://www.youtube.com/results?search_query=$([uri]::EscapeDataString($q))&sp=$filter"
@@ -139,10 +140,10 @@ foreach ($source in $sources) {
         $picked = @(if ($leads) {
             $sorted = @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime))
             if ($terms) {
-                $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($Limit * 2 / 3)))
-                $rest = @($sorted | Where-Object { $_ -notin $match } | Select-Object -First ($Limit - $match.Count))
+                $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($take * 2 / 3)))
+                $rest = @($sorted | Where-Object { $_ -notin $match } | Select-Object -First ($take - $match.Count))
                 $sorted | Where-Object { $_ -in $match -or $_ -in $rest }
-            } else { $sorted | Select-Object -First $Limit }
+            } else { $sorted | Select-Object -First $take }
         })
         if ($OutDir) {
             if (!(Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }

@@ -161,4 +161,11 @@ Check 'Shards: a source failing on rerun keeps its last shard, and the merge has
         Test-Path -LiteralPath (Join-Path $dir 'merged.json')
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
-if ($failures) { throw "$failures of 8 checks failed" }
+Check 'A multi-day window with a large -Limit does not trip the parameter range' {
+    # 2026-11-27 regression: scaling -Limit by days in place threw for -Limit 100 over 7 days.
+    $rows = @(& $Collector -Since $since.AddDays(-7) -Until $until -Limit 100 -WarningAction SilentlyContinue)
+    # HN and V2EX give 5 each; the HF fixture answers null for empty days, which 5.1 cannot parse (real API: []).
+    if ($rows.Count -lt 10) { throw "got $($rows.Count): $(($rows | Group-Object Source | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')" }
+    $true
+}
+if ($failures) { throw "$failures of 9 checks failed" }

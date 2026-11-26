@@ -1,7 +1,10 @@
 # Merge per-source shards (discover-*.json from discover.ps1 -OutDir) into one ranked list.
 #   ./tools/merge-leads.ps1 -Dir runs/2026-11-27            # writes merged.json there and returns rows
 # One row per upstream (Get-LeadKey on Project, else Url); the newest sighting wins, all sources are kept.
-# Known = the key is already in ledger.jsonl. New leads first, then newest first. Runs on PowerShell 5.1 and 7.
+# Known = the key is already in ledger.jsonl. Order: new before known, then Score (below), then newest.
+# Score favours author-original links and first-hand titles. 2026-11-27 blind test on 250 HN stories, 12-item budget,
+# two judges who opened the pages: Score 15/15 points vs newest 10/11 vs HN points 9/8
+# (experiments/rank-signal). Runs on PowerShell 5.1 and 7.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Dir,
@@ -10,6 +13,22 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lead-key.ps1')
 if (!$Ledger) { $Ledger = Join-Path (Split-Path $PSScriptRoot -Parent) 'ledger.jsonl' }
+
+$news = 'techcrunch|theverge|bloomberg|reuters|wsj|nytimes|ft\.com|cnbc|businessinsider|zdnet|theregister|arstechnica|wired|forbes|axios|spectrum\.ieee|venturebeat|siliconangle|infoq|404media|engadget|fortune|economist|bbc|theguardian|youtube\.com|x\.com|twitter\.com|linkedin\.com|reddit\.com'
+$code = 'github\.com|gitlab\.com|codeberg\.org|huggingface\.co|arxiv\.org|sr\.ht'
+function Get-OriginalScore([string] $Title, [string] $Link) {
+    $h = 0
+    $hostName = ''
+    if ($Link) { try { $hostName = ([uri] $Link).Host -replace '^www\.' } catch { } }
+    if (!$hostName -or $hostName -match 'news\.ycombinator\.com|v2ex\.com') { $h -= 1 }   # discussion page only
+    elseif ($hostName -match $news) { $h -= 2 }
+    elseif ($hostName -match $code) { $h += 2 }
+    elseif ($hostName.Split('.').Count -le 3) { $h += 1 }                                 # small own site / blog
+    if ($Title -match '(?i)^show hn') { $h += 1 }
+    if ($Title -match '(?i)\b(i|we|my|our)\b|what broke|lessons|learned|how i|postmortem|benchmark|measured|tested|\bvs\.?\b|compar|experiment|study|open[- ]source|released?\b|v\d+\.\d') { $h += 1 }
+    if ($Title -match '(?i)announc|introduc|launch|funding|raises|acquir|lawsuit|ceo|stock') { $h -= 1 }
+    $h
+}
 
 $known = @{}
 if (Test-Path -LiteralPath $Ledger) {
@@ -42,7 +61,10 @@ $meta = foreach ($s in $shards) {
     }
     [pscustomobject]@{ shard = $s.Name; source = $doc.source; fetchedUtc = $doc.fetchedUtc; leads = @($doc.leads).Count }
 }
-$rows = @($byKey.Values | Sort-Object @{ Expression = 'Known'; Ascending = $true }, @{ Expression = 'TimeUtc'; Descending = $true })
+foreach ($row in $byKey.Values) {
+    $row | Add-Member -NotePropertyName Score -NotePropertyValue (Get-OriginalScore $row.Title $(if ($row.Project) { $row.Project } else { $row.Url })) -Force
+}
+$rows = @($byKey.Values | Sort-Object @{ Expression = 'Known'; Ascending = $true }, @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'TimeUtc'; Descending = $true })
 $out = [ordered]@{ mergedUtc = [DateTimeOffset]::UtcNow.ToString('o'); shards = @($meta); leads = $rows }
 $path = Join-Path $Dir 'merged.json'
 [IO.File]::WriteAllText("$path.partial", (ConvertTo-Json -InputObject $out -Depth 5), [Text.UTF8Encoding]::new($false))
