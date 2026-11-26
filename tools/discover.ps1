@@ -116,19 +116,26 @@ foreach ($source in $sources) {
                 }
             }
             'Reddit' {
-                foreach ($sr in @($Subreddit -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                # Each subreddit gets an equal share, filled by upvotes, not recency: r/ClaudeAI posts ~370 a day, so a
+                # newest-first cap covered one day of a 7-day window, and its memes outvoted r/LocalLLaMA releases
+                # (2026-11-27: GigaChat 4 was #12 of 700 by upvotes, outside the newest 84).
+                $subs = @($Subreddit -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                $share = [math]::Max(1, [math]::Floor($take / $subs.Count))
+                foreach ($sr in $subs) {
                     $before = $end.ToUnixTimeSeconds() + 1
-                    for ($page = 0; $page -lt 10; $page++) {
+                    $mine = [Collections.Generic.List[object]]::new()
+                    for ($page = 0; $page -lt 20; $page++) {
                         Start-Sleep -Seconds 1
                         $uri = "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=$sr&after=$($start.ToUnixTimeSeconds())&before=$before&limit=100&sort=desc&fields=id,title,url,created_utc,score,num_comments"
                         $posts = @((Read-Feed $uri).data)
-                        foreach ($p in $posts) {
-                            $permalink = "https://www.reddit.com/r/$sr/comments/$($p.id)/"  # permalink is not a valid archive field
-                            $external = if ($p.url -and $p.url -notmatch '^https?://([a-z]+\.)?(reddit\.com|redd\.it)/') { $p.url }
-                            New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds([long]$p.created_utc)) "$($p.title) [r/$sr $($p.score)]" $permalink $external
-                        }
+                        foreach ($p in $posts) { if ($p) { $mine.Add($p) } }
                         if ($posts.Count -lt 100) { break }
                         $before = [long]$posts[-1].created_utc
+                    }
+                    foreach ($p in @($mine | Sort-Object { [int]$_.score } -Descending | Select-Object -First $share)) {
+                        $permalink = "https://www.reddit.com/r/$sr/comments/$($p.id)/"  # permalink is not a valid archive field
+                        $external = if ($p.url -and $p.url -notmatch '^https?://([a-z]+\.)?(reddit\.com|redd\.it)/') { $p.url }
+                        New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds([long]$p.created_utc)) "$($p.title) [r/$sr $($p.score)]" $permalink $external
                     }
                 }
             }
