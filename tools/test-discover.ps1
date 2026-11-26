@@ -176,4 +176,16 @@ Check 'Scripts that must run on Windows PowerShell 5.1 stay ASCII' {
     }
     $true
 }
-if ($failures) { throw "$failures of 10 checks failed" }
+Check 'A second run into the same folder adds to the shards instead of replacing them' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-append-" + [guid]::NewGuid().ToString('N'))
+    try {
+        $null = & $Collector -Since $since -Until $since.AddSeconds(2) -Limit 10 -OutDir $dir -WarningAction SilentlyContinue
+        $first = @((Get-Content -LiteralPath (Join-Path $dir 'discover-show-hn.json') -Raw | ConvertFrom-Json).leads).Count
+        $null = & $Collector -Since $since.AddSeconds(2) -Until $until -Limit 10 -OutDir $dir -WarningAction SilentlyContinue
+        $doc = Get-Content -LiteralPath (Join-Path $dir 'discover-show-hn.json') -Raw | ConvertFrom-Json
+        $urls = @($doc.leads | ForEach-Object Url)
+        if ($first -lt 1 -or $urls.Count -le $first -or @($urls | Select-Object -Unique).Count -ne $urls.Count) { throw "first $first, after $($urls.Count)" }
+        [DateTimeOffset]::Parse([string]$doc.since) -eq $since -and [DateTimeOffset]::Parse([string]$doc.until) -eq $until
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if ($failures) { throw "$failures of 11 checks failed" }

@@ -178,9 +178,20 @@ foreach ($source in $sources) {
             if (!(Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
             $slug = ($source.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
             $shard = Join-Path $OutDir "discover-$slug.json"
+            # A later run into the same folder (e.g. a second sample the same day) adds to the shard instead of
+            # replacing it: union by Url, window widened. 2026-11-27: a rerun had wiped the morning's shards.
+            $all = @($picked); $from = $start; $to = $end
+            if (Test-Path -LiteralPath $shard) {
+                $text = [IO.File]::ReadAllText($shard, [Text.Encoding]::UTF8)
+                $old = if ($PSVersionTable.PSVersion.Major -ge 7) { $text | ConvertFrom-Json -DateKind String } else { $text | ConvertFrom-Json }
+                $have = @{}; foreach ($l in $all) { $have[$l.Url] = 1 }
+                $all += @($old.leads | Where-Object { $_ -and !$have[$_.Url] })
+                if ([DateTimeOffset]::Parse([string]$old.since) -lt $from) { $from = [DateTimeOffset]::Parse([string]$old.since) }
+                if ([DateTimeOffset]::Parse([string]$old.until) -gt $to) { $to = [DateTimeOffset]::Parse([string]$old.until) }
+            }
             $doc = [ordered]@{
-                source = $source; since = $start.ToString('o'); until = $end.ToString('o')
-                fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); interest = @($Interest); leads = $picked
+                source = $source; since = $from.ToUniversalTime().ToString('o'); until = $to.ToUniversalTime().ToString('o')
+                fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); interest = @($Interest); leads = $all
             }
             # Write then rename so a crash never leaves a half shard.
             [IO.File]::WriteAllText("$shard.partial", (ConvertTo-Json -InputObject $doc -Depth 5), [Text.UTF8Encoding]::new($false))
