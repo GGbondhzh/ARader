@@ -34,3 +34,4 @@ experiments/video-triage/clip/
 experiments/video-triage/*.log
 experiments/rank-signal/strict/*.log
 experiments/reddit-weight/*.log
+experiments/pstack-fv/codex-run.log
