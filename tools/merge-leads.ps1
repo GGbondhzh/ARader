@@ -43,7 +43,8 @@ function Get-OriginalScore([string] $Title, [string] $Link) {
     elseif ($hostName.Split('.').Count -le 3) { $h += 1 }                                 # small own site / blog
     if ($Title -match '(?i)^show hn') { $h += 1 }
     if ($Title -match '(?i)\b(i|we|my|our)\b|what broke|lessons|learned|how i|postmortem|benchmark|measured|tested|\bvs\.?\b|compar|experiment|study|open[- ]source|released?\b|v\d+\.\d') { $h += 1 }
-    if ($Title -match '(?i)announc|introduc|launch|funding|raises|acquir|lawsuit|ceo|stock') { $h -= 1 }
+    # Whole words only: 'voiceover' contains 'ceo' (2026-11-27 false penalty).
+    if ($Title -match '(?i)(?<![a-z])(announc\w*|introduc\w*|launch\w*|funding|raises|acquir\w*|lawsuit|ceo|stocks?)(?![a-z])') { $h -= 1 }
     if ($Topic) { if ($Title -match $Topic) { $h += 2 } else { $h -= 2 } }
     $h
 }
