@@ -15,3 +15,4 @@ experiments/agent-reach/tmp/
 experiments/agent-reach/profile/
 experiments/agent-reach/out/bili-audio/
 experiments/*/codex*.log
+runs/video/*/info.json
