@@ -27,7 +27,9 @@ param(
     [string[]] $Subreddit = @('LocalLLaMA', 'ClaudeAI', 'ChatGPTCoding', 'ClaudeCode'),
     # Also write each source's leads to <OutDir>/discover-<source>.json as soon as that source succeeds.
     # A failed source leaves its previous shard untouched; merge with tools/merge-leads.ps1.
-    [string] $OutDir = ''
+    [string] $OutDir = '',
+    # Maximum Algolia pages to fetch per ordinary HN keyword.
+    [ValidateRange(1, 2147483647)] [int] $HNPageBudget = 5
 )
 
 $ErrorActionPreference = 'Stop'
@@ -73,7 +75,7 @@ if ($HNStories) { $sources += 'HN' }
 if ($Reddit) { $sources += 'Reddit' }
 if ($YouTube) { $sources += 'YouTube' }
 foreach ($source in $sources) {
-    $partOk = 0; $partFail = 0   # sub-requests (HF days, HN queries, Reddit pages): one failing keeps the rest
+    $partOk = 0; $partFail = 0   # sub-requests (HF days, HN pages, Reddit pages): one failing keeps the rest
     try {
         $leads = switch ($source) {
             'Show HN' {
@@ -109,11 +111,25 @@ foreach ($source in $sources) {
                 foreach ($q in @($HNQuery -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
                     $uri = 'https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=200&query=' + [uri]::EscapeDataString($q) +
                         '&numericFilters=' + [uri]::EscapeDataString($filter)
-                    try { $hits = @((Read-Feed $uri).hits) } catch { Write-Warning "$source query '$q' failed: $($_.Exception.Message)"; $partFail++; continue }; $partOk++
-                    foreach ($item in $hits) {
-                        if ($seenHn[$item.objectID]) { continue }
-                        $seenHn[$item.objectID] = 1
-                        New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds($item.created_at_i)) "$($item.title) [$($item.points)]" "https://news.ycombinator.com/item?id=$($item.objectID)" $item.url
+                    $pages = 1   # The first successful page reports how many pages are available.
+                    for ($page = 0; $page -lt $pages -and $page -lt $HNPageBudget; $page++) {
+                        try {
+                            $result = Read-Feed "$uri&page=$page"
+                        } catch {
+                            $partFail++
+                            Write-Warning "$source query '$q' page $page failed: $($_.Exception.Message)"
+                            continue
+                        }
+                        $partOk++
+                        $pages = [int] $result.nbPages
+                        foreach ($item in $result.hits) {
+                            if ($seenHn[$item.objectID]) { continue }
+                            $seenHn[$item.objectID] = 1
+                            New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds($item.created_at_i)) "$($item.title) [$($item.points)]" "https://news.ycombinator.com/item?id=$($item.objectID)" $item.url
+                        }
+                    }
+                    if ($pages -gt $HNPageBudget) {
+                        Write-Warning "$source query '$q' coverage is incomplete: page budget $HNPageBudget of $pages available pages."
                     }
                 }
             }

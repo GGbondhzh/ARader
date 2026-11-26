@@ -1,7 +1,7 @@
 # Merge per-source shards (discover-*.json from discover.ps1 -OutDir) into one ranked list.
 #   ./tools/merge-leads.ps1 -Dir runs/2026-11-27            # writes merged.json there and returns rows
-# One row per upstream (Get-LeadKey on Project, else Url); the newest sighting wins, all sources are kept.
-# Known = the key is already in ledger.jsonl. Order: new before known, then Score (below), then newest.
+# One row per upstream (shared Project or Url keys); the newest sighting wins, all sources are kept.
+# Known = any identity key is in ledger.jsonl. Order: new before known, then Score (below), then newest.
 # Score favours author-original links and first-hand titles. 2026-11-27 blind test on 250 HN stories, 12-item budget,
 # two judges who opened the pages: Score 15/15 points vs newest 10/11 vs HN points 9/8
 # (experiments/rank-signal). Runs on PowerShell 5.1 and 7.
@@ -25,11 +25,19 @@ function Read-Json([string] $Text) { if ($dateKind) { $Text | ConvertFrom-Json -
 
 $news = '(^|\.)((techcrunch|theverge|bloomberg|reuters|wsj|nytimes|ft|cnbc|businessinsider|zdnet|theregister|arstechnica|wired|forbes|axios|venturebeat|siliconangle|infoq|404media|engadget|fortune|economist|bbc|theguardian|youtube|twitter|linkedin)\.[a-z]{2,}(\.[a-z]{2,})?|spectrum\.ieee\.org|x\.com)$'
 $code = '(^|\.)(github\.com|gitlab\.com|codeberg\.org|huggingface\.co|arxiv\.org|sr\.ht)$'   # whole-label match: linux.com is not x.com
+$discussion = '(^|\.)(news\.ycombinator\.com|v2ex\.com|reddit\.com|redd\.it)$'
+function Get-IdentityKey([string] $Link) {
+    if (!$Link) { return }
+    try {
+        if (([uri] $Link).Host -notmatch $discussion) { Get-LeadKey $Link }
+    } catch { }   # An invalid link cannot supply an identity.
+}
+
 function Get-OriginalScore([string] $Title, [string] $Link) {
     $h = 0
     $hostName = ''
     if ($Link) { try { $hostName = ([uri] $Link).Host -replace '^www\.' } catch { } }
-    if (!$hostName -or $hostName -match '(^|\.)(news\.ycombinator\.com|v2ex\.com|reddit\.com|redd\.it)$') { $h -= 1 }   # discussion page only
+    if (!$hostName -or $hostName -match $discussion) { $h -= 1 }   # discussion page only
     elseif ($hostName -match $news) { $h -= 2 }
     elseif ($hostName -match $code) { $h += 2 }
     elseif ($hostName.Split('.').Count -le 3) { $h += 1 }                                 # small own site / blog
@@ -43,37 +51,89 @@ function Get-OriginalScore([string] $Title, [string] $Link) {
 $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)   # keys are case-sensitive (YouTube ids)
 if (Test-Path -LiteralPath $Ledger) {
     foreach ($line in [IO.File]::ReadAllLines($Ledger)) {
-        if (!$line.Trim()) { continue }; $r = $line | ConvertFrom-Json; $k = [string] $r.key; if ($r.url) { try { $k = Get-LeadKey ([string] $r.url) } catch { } }; [void] $known.Add($k)   # recomputed like knowledge.ps1
+        if (!$line.Trim()) { continue }
+        $r = $line | ConvertFrom-Json
+        if ($r.key) { [void] $known.Add([string] $r.key) }
+        if ($r.url) { try { [void] $known.Add((Get-LeadKey ([string] $r.url))) } catch { } }
     }
 }
 
 $shards = @(Get-ChildItem -LiteralPath $Dir -Filter 'discover-*.json' | Sort-Object Name)
 if (!$shards) { throw "No discover-*.json shards in $Dir" }
-$byKey = [Collections.Specialized.OrderedDictionary]::new([StringComparer]::Ordinal)
+$byKey = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+$sightings = [Collections.Generic.List[object]]::new()
 $meta = foreach ($s in $shards) {
     $text = [IO.File]::ReadAllText($s.FullName, [Text.Encoding]::UTF8)
     $doc = Read-Json $text
     foreach ($lead in @($doc.leads)) {
         if (!$lead) { continue }
-        $target = if ($lead.Project) { $lead.Project } else { $lead.Url }
-        try { $key = Get-LeadKey $target } catch { $key = Get-LeadKey $lead.Url }
-        if ($byKey.Contains($key)) {
-            $row = $byKey[$key]
-            if ($lead.Source -notin $row.Sources) { $row.Sources += $lead.Source }
-            if ($lead.TimeUtc -gt $row.TimeUtc) { $row.TimeUtc = $lead.TimeUtc; $row.Title = $lead.Title; $row.Url = $lead.Url; if ($lead.Project) { $row.Project = $lead.Project } }
-        } else {
-            $byKey[$key] = [pscustomobject]@{
-                Key = $key; Known = $known.Contains($key); TimeUtc = $lead.TimeUtc; Title = $lead.Title
-                Url = $lead.Url; Project = $lead.Project; Sources = @($lead.Source)
+        $projectKey = Get-IdentityKey $lead.Project
+        $urlKey = Get-IdentityKey $lead.Url
+        $keys = @($projectKey, $urlKey | Where-Object { $_ })
+        if (!$keys.Count) { $keys = @(Get-LeadKey $lead.Url) }   # Keep discussion-only leads under their own key.
+
+        $group = $null
+        foreach ($key in $keys) {
+            if (!$byKey.ContainsKey($key)) { continue }
+            $match = $byKey[$key]
+            if (!$group) {
+                $group = $match
+            } elseif (![object]::ReferenceEquals($group, $match)) {
+                # A lead can connect a paper group and a repo group that were already seen separately.
+                foreach ($alias in $match.Keys) {
+                    $byKey[$alias] = $group
+                    $group.Keys.Add($alias)
+                }
             }
         }
+        if (!$group) {
+            $group = [pscustomobject]@{ Keys = [Collections.Generic.List[string]]::new(); Row = $null; ProjectRank = 0; ProjectTime = $null }
+        }
+        foreach ($key in $keys) {
+            if ($byKey.ContainsKey($key)) { continue }
+            $byKey.Add($key, $group)
+            $group.Keys.Add($key)
+        }
+        # An explicit Project-to-Url relationship takes precedence over a discussion's outbound link.
+        $projectRank = if ($projectKey) { 1 + [int]($urlKey -and $urlKey -cne $projectKey) } else { 0 }
+        $sightings.Add([pscustomobject]@{ Lead = $lead; Key = $keys[0]; ProjectRank = $projectRank })
     }
     [pscustomobject]@{ shard = $s.Name; source = $doc.source; fetchedUtc = $doc.fetchedUtc; leads = @($doc.leads).Count }
 }
-foreach ($row in $byKey.Values) {
+$merged = foreach ($sighting in $sightings) {
+    $lead = $sighting.Lead
+    $group = $byKey[$sighting.Key]
+    $time = $lead.TimeUtc
+    if ($time -is [datetime]) { $time = $time.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    $row = $group.Row
+    $isNew = !$row
+    if ($isNew) {
+        $row = [pscustomobject]@{
+            Key = $sighting.Key; Known = [bool]($group.Keys | Where-Object { $known.Contains($_) } | Select-Object -First 1)
+            TimeUtc = $time; Title = $lead.Title; Url = $lead.Url; Project = $null; Sources = @($lead.Source)
+        }
+        $group.Row = $row
+    } else {
+        if ($lead.Source -notin $row.Sources) { $row.Sources += $lead.Source }
+        if ($time -gt $row.TimeUtc) {
+            $row.TimeUtc = $time
+            $row.Title = $lead.Title
+            $row.Url = $lead.Url
+        }
+    }
+    if ($sighting.ProjectRank -gt $group.ProjectRank -or
+        ($sighting.ProjectRank -gt 0 -and $sighting.ProjectRank -eq $group.ProjectRank -and $time -gt $group.ProjectTime)) {
+        $group.ProjectRank = $sighting.ProjectRank
+        $group.ProjectTime = $time
+        $row.Project = $lead.Project
+        $row.Key = $sighting.Key
+    }
+    if ($isNew) { $row }
+}
+foreach ($row in $merged) {
     $row | Add-Member -NotePropertyName Score -NotePropertyValue (Get-OriginalScore $row.Title $(if ($row.Project) { $row.Project } else { $row.Url })) -Force
 }
-$rows = @($byKey.Values | Sort-Object @{ Expression = 'Known'; Ascending = $true }, @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'TimeUtc'; Descending = $true })
+$rows = @($merged | Sort-Object @{ Expression = 'Known'; Ascending = $true }, @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'TimeUtc'; Descending = $true })
 $out = [ordered]@{ mergedUtc = [DateTimeOffset]::UtcNow.ToString('o'); shards = @($meta); leads = $rows }
 $path = Join-Path $Dir 'merged.json'
 [IO.File]::WriteAllText("$path.partial", (ConvertTo-Json -InputObject $out -Depth 5), [Text.UTF8Encoding]::new($false))

@@ -25,7 +25,17 @@ for ($i = 0; $i -lt $names.Count; $i++) {
 function Get-FixtureReply([uri] $Address, [string] $CommandName) {
     if ($unavailable -contains $Address.Host) { throw "Fixture feed unavailable: $($Address.Host)" }
     $payload = switch ($Address.Host) {
-        'hn.algolia.com' { @{ hits = $hn } }
+        'hn.algolia.com' {
+            if ($Address.AbsolutePath -eq '/api/v1/search') {
+                if ($Address.Query -notmatch '[?&]page=(\d+)') { throw 'Missing HN page' }
+                $page = [int] $Matches[1]
+                $hnRequestedPages.Add($page)
+                if ($page -eq $hnFailedPage) { throw "Fixture HN page $page unavailable" }
+                @{ hits = @($hnStoryPages[$page]); nbPages = $hnPageCount }
+            } else {
+                @{ hits = $hn }
+            }
+        }
         'huggingface.co' {
             if ($Address.Query -notmatch '[?&]date=(\d{4}-\d{2}-\d{2})') { throw 'Missing HF date' }
             $hf[$Matches[1]]
@@ -170,7 +180,7 @@ Check 'A multi-day window with a large -Limit does not trip the parameter range'
 }
 Check 'Scripts that must run on Windows PowerShell 5.1 stay ASCII' {
     # 5.1 reads BOM-less UTF-8 as ANSI; 2026-11-27 Chinese regex terms in merge-leads.ps1 broke parsing there.
-    foreach ($name in 'discover.ps1', 'merge-leads.ps1', 'lead-key.ps1', 'knowledge.ps1') {
+    foreach ($name in 'discover.ps1', 'merge-leads.ps1', 'test-discover.ps1', 'lead-key.ps1', 'knowledge.ps1') {
         $bytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name))
         if (@($bytes | Where-Object { $_ -gt 127 }).Count) { throw "$name has non-ASCII bytes" }
     }
@@ -188,4 +198,69 @@ Check 'A second run into the same folder adds to the shards instead of replacing
         [DateTimeOffset]::Parse([string]$doc.since) -eq $since -and [DateTimeOffset]::Parse([string]$doc.until) -eq $until
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
-if ($failures) { throw "$failures of 11 checks failed" }
+Check 'Ordinary HN pages stop at nbPages or the budget and survive a failed page' {
+    $hnStoryPages = @{}
+    foreach ($page in 0..5) {
+        $hnStoryPages[$page] = @{ created_at_i = $epoch; title = "story-$page"; objectID = "story-$page"; points = 3 }
+    }
+    $hnRequestedPages = [Collections.Generic.List[int]]::new()
+    $hnPageCount = 3
+    $argsForHn = @{ Since = $since; Until = $until; HNStories = $true; HNQuery = 'fixture'; WarningAction = 'SilentlyContinue' }
+    $rows = @(& $Collector @argsForHn | Where-Object Source -eq 'HN')
+    if (($hnRequestedPages -join ',') -cne '0,1,2' -or $rows.Count -ne 3) { throw 'Expected all three pages' }
+
+    $hnRequestedPages.Clear()
+    $hnPageCount = 6
+    $rows = @(& $Collector @argsForHn -WarningVariable hnWarnings | Where-Object Source -eq 'HN')
+    if (($hnRequestedPages -join ',') -cne '0,1,2,3,4' -or $rows.Count -ne 5 -or
+        -not ($hnWarnings -match "query 'fixture' coverage is incomplete")) { throw 'Expected the default five-page budget and a warning' }
+
+    $hnRequestedPages.Clear()
+    $hnPageCount = 4
+    $hnFailedPage = 1
+    $rows = @(& $Collector @argsForHn -HNPageBudget 3 -WarningVariable hnWarnings | Where-Object Source -eq 'HN')
+    if (($hnRequestedPages -join ',') -cne '0,1,2' -or ($rows.Title -join ',') -cne 'story-0 [3],story-2 [3]' -or
+        -not ($hnWarnings -match "query 'fixture' page 1 failed") -or
+        -not ($hnWarnings -match 'page budget 3 of 4')) { throw 'Expected the successful pages and warnings for the failure and custom budget' }
+    $true
+}
+Check 'HF links HN paper and repo sightings under the project key and either ledger alias' {
+    $hn = @()
+    $v2 = @()
+    $repo = 'https://github.com/fixture/paper-code'
+    $paper = 'https://arxiv.org/abs/2601.01234v2'
+    $hf = @{
+        '2026-01-01' = @(@{ paper = @{} })
+        '2026-01-02' = @(@{ paper = @{ id = '2601.01234'; title = 'HF paper'; submittedOnDailyAt = $since.AddSeconds(2).ToString('o'); githubRepo = $repo } })
+    }
+    $hnRequestedPages = [Collections.Generic.List[int]]::new()
+    $hnPageCount = 1
+    $hnStoryPages = @{
+        0 = @(
+            @{ created_at_i = $epoch + 3; title = 'HN paper'; objectID = 'hn-paper'; points = 4; url = $paper }
+            @{ created_at_i = $epoch + 1; title = 'HN repo'; objectID = 'hn-repo'; points = 3; url = $repo }
+        )
+    }
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-aliases-" + [guid]::NewGuid().ToString('N'))
+    $ledger = Join-Path $dir 'ledger.jsonl'
+    try {
+        $null = & $Collector -Since $since -Until $until -HNStories -HNQuery 'fixture' -OutDir $dir -WarningAction SilentlyContinue
+        foreach ($key in 'paper:2601.01234', 'gh:fixture/paper-code', 'news.ycombinator.com/item?id=hn-paper') {
+            Set-Content -LiteralPath $ledger -Value ('{"key":"' + $key + '"}') -Encoding utf8
+            $rows = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger)
+            if ($rows.Count -ne 1) { throw "Expected one merged row, got $($rows.Count)" }
+            $row = $rows[0]
+            if ($row.Key -cne 'gh:fixture/paper-code' -or $row.Project -cne $repo -or $row.Title -cne 'HN paper [4]' -or
+                $row.Sources.Count -ne 2 -or 'HF Daily Papers' -notin $row.Sources -or 'HN' -notin $row.Sources -or
+                $row.Known -ne ($key -notlike 'news.ycombinator.com/*')) {
+                throw "Incorrect merged row for ledger key ${key}: $($row | ConvertTo-Json -Compress)"
+            }
+            if ($key -eq 'paper:2601.01234') {
+                # On the next merge, both HN rows already exist when the HF row connects their keys.
+                Rename-Item -LiteralPath (Join-Path $dir 'discover-hf-daily-papers.json') -NewName 'discover-z-hf.json'
+            }
+        }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if ($failures) { throw "$failures of 13 checks failed" }
