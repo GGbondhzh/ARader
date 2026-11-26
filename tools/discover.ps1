@@ -16,6 +16,11 @@ param(
     # YouTube search phrases. Kept separate from -Interest: single prefix words like 'search' pull unrelated
     # videos (2026-11-27: a family vlog), while title-prefix matching suits the other feeds.
     [string[]] $YouTubeQuery = @('claude code', 'codex cli', 'AI agent skills', 'MCP server'),
+    # -HNStories adds ordinary HN stories found by keyword relevance (points >= 3), not only Show HN.
+    # 2026-11-27 against last30days, 7-day window: 6 queries found all 6 of its HN-based leads, which had 4-13 points
+    # and never reach the front page. About 36 stories a day; newest first within -Limit.
+    [switch] $HNStories,
+    [string[]] $HNQuery = @('coding agent', 'AI agents', 'claude code', 'codex', 'MCP', 'agent skills'),
     # Also write each source's leads to <OutDir>/discover-<source>.json as soon as that source succeeds.
     # A failed source leaves its previous shard untouched; merge with tools/merge-leads.ps1.
     [string] $OutDir = ''
@@ -55,7 +60,11 @@ $pool = if ($terms) { 1000 } else { $Limit }
 $successfulFeeds = 0
 # LINQ's stable sort preserves API order for equal timestamps on both PowerShell versions.
 $byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
+# -Limit is per source per day: a 7-day window keeps 7x as many, so older days are not crowded out by the newest
+# (2026-11-27: Harny, a 4-point Show HN from day 5 of a week, fell outside a flat 12).
+$Limit = $Limit * [math]::Max(1, [math]::Ceiling(($end - $start).TotalDays))
 $sources = @('Show HN', 'HF Daily Papers', 'V2EX')
+if ($HNStories) { $sources += 'HN' }
 if ($YouTube) { $sources += 'YouTube' }
 foreach ($source in $sources) {
     try {
@@ -85,6 +94,19 @@ foreach ($source in $sources) {
                 foreach ($topic in $topics) {
                     $time = [DateTimeOffset]::FromUnixTimeSeconds($topic.created)
                     New-Lead $source $time $topic.title $topic.url $null
+                }
+            }
+            'HN' {
+                $filter = "created_at_i>=$($start.ToUnixTimeSeconds()),created_at_i<$($end.ToUnixTimeSeconds() + 1),points>=3"
+                $seenHn = @{}
+                foreach ($q in @($HNQuery -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                    $uri = 'https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=200&query=' + [uri]::EscapeDataString($q) +
+                        '&numericFilters=' + [uri]::EscapeDataString($filter)
+                    foreach ($item in (Read-Feed $uri).hits) {
+                        if ($seenHn[$item.objectID]) { continue }
+                        $seenHn[$item.objectID] = 1
+                        New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds($item.created_at_i)) "$($item.title) [$($item.points)]" "https://news.ycombinator.com/item?id=$($item.objectID)" $item.url
+                    }
                 }
             }
             'YouTube' {

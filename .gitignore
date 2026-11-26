@@ -16,3 +16,11 @@ experiments/agent-reach/profile/
 experiments/agent-reach/out/bili-audio/
 experiments/*/codex*.log
 runs/video/*/info.json
+experiments/last30days/src/
+experiments/last30days/.venv/
+experiments/last30days/.uv-*/
+experiments/last30days/bin/
+experiments/last30days/tmp/
+experiments/last30days/profile/
+experiments/last30days/out/engine/
+experiments/video-remotion/*.err
