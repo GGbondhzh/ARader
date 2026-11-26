@@ -28,7 +28,16 @@ $rows = @(if (Test-Path -LiteralPath $file) {
 })
 $latest = [ordered]@{}
 $i = 0
-foreach ($r in $rows) { $r | Add-Member -NotePropertyName seq -NotePropertyValue ($i++) -Force; $latest[[string] $r.key] = $r }
+# Keys are recomputed from url on load so rule changes in lead-key.ps1 (2026-11-27: YouTube/Reddit ids) keep old
+# rows and their via links matching; the stored key is only a fallback for rows without a url.
+foreach ($r in $rows) {
+    $r | Add-Member -NotePropertyName seq -NotePropertyValue ($i++) -Force
+    if ($r.url) { try { $r.key = Get-LeadKey ([string] $r.url) } catch { } }
+    $v = [string] $r.via   # stored as a key; old generic keys look like host/path
+    if ($v -match '^https?://') { try { $r.via = Get-LeadKey $v } catch { } }
+    elseif ($v -match '^[a-z0-9.-]+\.[a-z]{2,}/' ) { try { $r.via = Get-LeadKey "https://$v" } catch { } }
+    $latest[[string] $r.key] = $r
+}
 
 # Useful = changed a decision. One entry plus everything it led to (via) counts once, so following links never costs the source.
 # Last 10 finished entries per source; smoothing covers small samples.

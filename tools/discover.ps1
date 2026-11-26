@@ -73,6 +73,7 @@ if ($HNStories) { $sources += 'HN' }
 if ($Reddit) { $sources += 'Reddit' }
 if ($YouTube) { $sources += 'YouTube' }
 foreach ($source in $sources) {
+    $partOk = 0; $partFail = 0   # sub-requests (HF days, HN queries, Reddit pages): one failing keeps the rest
     try {
         $leads = switch ($source) {
             'Show HN' {
@@ -87,7 +88,7 @@ foreach ($source in $sources) {
             'HF Daily Papers' {
                 # This feed dates discovery by community submission, separately from publication.
                 for ($day = $end.UtcDateTime.Date; $day -ge $start.UtcDateTime.Date; $day = $day.AddDays(-1)) {
-                    $papers = Read-Feed "https://huggingface.co/api/daily_papers?date=$($day.ToString('yyyy-MM-dd'))"
+                    try { $papers = Read-Feed "https://huggingface.co/api/daily_papers?date=$($day.ToString('yyyy-MM-dd'))" } catch { Write-Warning "$source $($day.ToString('yyyy-MM-dd')) failed: $($_.Exception.Message)"; $partFail++; continue }; $partOk++
                     foreach ($entry in $papers) {
                         $paper = $entry.paper
                         if (!$paper.submittedOnDailyAt -or !$paper.id) { continue }
@@ -108,7 +109,8 @@ foreach ($source in $sources) {
                 foreach ($q in @($HNQuery -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
                     $uri = 'https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=200&query=' + [uri]::EscapeDataString($q) +
                         '&numericFilters=' + [uri]::EscapeDataString($filter)
-                    foreach ($item in (Read-Feed $uri).hits) {
+                    try { $hits = @((Read-Feed $uri).hits) } catch { Write-Warning "$source query '$q' failed: $($_.Exception.Message)"; $partFail++; continue }; $partOk++
+                    foreach ($item in $hits) {
                         if ($seenHn[$item.objectID]) { continue }
                         $seenHn[$item.objectID] = 1
                         New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds($item.created_at_i)) "$($item.title) [$($item.points)]" "https://news.ycombinator.com/item?id=$($item.objectID)" $item.url
@@ -127,7 +129,7 @@ foreach ($source in $sources) {
                     for ($page = 0; $page -lt 20; $page++) {
                         Start-Sleep -Seconds 1
                         $uri = "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=$sr&after=$($start.ToUnixTimeSeconds())&before=$before&limit=100&sort=desc&fields=id,title,url,created_utc,score,num_comments"
-                        $posts = @((Read-Feed $uri).data)
+                        try { $posts = @((Read-Feed $uri).data) } catch { Write-Warning "$source r/$sr page $page failed: $($_.Exception.Message)"; $partFail++; break }; $partOk++
                         foreach ($p in $posts) { if ($p) { $mine.Add($p) } }
                         if ($posts.Count -lt 100) { break }
                         $before = [long]$posts[-1].created_utc
@@ -143,16 +145,21 @@ foreach ($source in $sources) {
                 if (!(Get-Command yt-dlp -ErrorAction SilentlyContinue)) { throw 'yt-dlp not on PATH; see DEPENDENCIES.md' }
                 # Windows PowerShell 5.1 turns redirected native stderr (yt-dlp warnings) into errors; Stop would abort.
                 $ErrorActionPreference = 'Continue'
-                $filter = if (($end - $start).TotalDays -le 2) { 'EgIIAg%3D%3D' } else { 'EgIIAw%3D%3D' }  # today / this week
+                # YouTube's filters are relative to now (today / this week); an older window would be searched as today.
+                $age = ([DateTimeOffset]::UtcNow - $start).TotalDays
+                if ($age -gt 7) { $ErrorActionPreference = 'Stop'; throw "window starts $([math]::Round($age)) days ago; YouTube filters only reach 7 days back" }
+                $filter = if ($age -le 1) { 'EgIIAg%3D%3D' } else { 'EgIIAw%3D%3D' }  # today / this week
                 $queries = @($YouTubeQuery -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
                 $per = [math]::Max(2, [math]::Ceiling($take / $queries.Count))
-                $seen = @{}
+                $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)   # video ids are case-sensitive
+                $searchOk = 0
                 $ids = foreach ($q in $queries) {
                     $u = "https://www.youtube.com/results?search_query=$([uri]::EscapeDataString($q))&sp=$filter"
-                    foreach ($id in (yt-dlp $u --flat-playlist --playlist-end $per --print '%(id)s' 2>$null)) {
-                        if ($id -match '^[\w-]{11}$' -and !$seen[$id]) { $seen[$id] = 1; $id }
-                    }
+                    $found = @(yt-dlp $u --flat-playlist --playlist-end $per --print '%(id)s' 2>$null)
+                    if ($LASTEXITCODE -eq 0 -or $found.Count) { $searchOk++ } else { Write-Warning "$source search '$q' failed (yt-dlp exit $LASTEXITCODE)" }
+                    foreach ($id in $found) { if ($id -match '^[\w-]{11}$' -and $seen.Add($id)) { $id } }
                 }
+                if (!$searchOk) { $ErrorActionPreference = 'Stop'; throw 'every YouTube search failed' }
                 if ($ids) {
                     $urls = @($ids | ForEach-Object { "https://www.youtube.com/watch?v=$_" })
                     $sep = [char]31  # unit separator: channel names and titles can contain '|'
@@ -166,6 +173,7 @@ foreach ($source in $sources) {
                 $ErrorActionPreference = 'Stop'
             }
         }
+        if ($partFail -and !$partOk) { throw "all $partFail requests failed" }
         $picked = @(if ($leads) {
             $sorted = @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime))
             if ($terms) {
@@ -176,6 +184,7 @@ foreach ($source in $sources) {
         })
         if ($OutDir) {
             if (!(Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
+            $OutDir = (Resolve-Path -LiteralPath $OutDir).Path   # [IO.File] resolves relative paths against the process directory
             $slug = ($source.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
             $shard = Join-Path $OutDir "discover-$slug.json"
             # A later run into the same folder (e.g. a second sample the same day) adds to the shard instead of
@@ -183,12 +192,13 @@ foreach ($source in $sources) {
             $all = @($picked); $from = $start; $to = $end
             if (Test-Path -LiteralPath $shard) {
                 $text = [IO.File]::ReadAllText($shard, [Text.Encoding]::UTF8)
-                $old = if ($PSVersionTable.PSVersion.Major -ge 7) { $text | ConvertFrom-Json -DateKind String } else { $text | ConvertFrom-Json }
-                $have = @{}; foreach ($l in $all) { $have[$l.Url] = 1 }
-                $all += @($old.leads | Where-Object { $_ -and !$have[$_.Url] })
+                $old = if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $text | ConvertFrom-Json -DateKind String } else { $text | ConvertFrom-Json }   # -DateKind: 7.5+
+                $all += @($old.leads | Where-Object { $_ })
                 if ([DateTimeOffset]::Parse([string]$old.since) -lt $from) { $from = [DateTimeOffset]::Parse([string]$old.since) }
                 if ([DateTimeOffset]::Parse([string]$old.until) -gt $to) { $to = [DateTimeOffset]::Parse([string]$old.until) }
             }
+            $have = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)   # new first, so a lead keeps its newest copy
+            $all = @($all | Where-Object { $have.Add([string] $_.Url) })
             $doc = [ordered]@{
                 source = $source; since = $from.ToUniversalTime().ToString('o'); until = $to.ToUniversalTime().ToString('o')
                 fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); interest = @($Interest); leads = $all
