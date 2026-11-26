@@ -32,3 +32,4 @@ experiments/claude-md-census/tok/.venv/
 experiments/video-triage/tx/
 experiments/video-triage/clip/
 experiments/video-triage/*.log
+experiments/rank-signal/strict/*.log
