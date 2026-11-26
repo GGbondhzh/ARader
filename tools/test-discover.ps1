@@ -168,4 +168,12 @@ Check 'A multi-day window with a large -Limit does not trip the parameter range'
     if ($rows.Count -lt 10) { throw "got $($rows.Count): $(($rows | Group-Object Source | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')" }
     $true
 }
-if ($failures) { throw "$failures of 9 checks failed" }
+Check 'Scripts that must run on Windows PowerShell 5.1 stay ASCII' {
+    # 5.1 reads BOM-less UTF-8 as ANSI; 2026-11-27 Chinese regex terms in merge-leads.ps1 broke parsing there.
+    foreach ($name in 'discover.ps1', 'merge-leads.ps1', 'lead-key.ps1', 'knowledge.ps1') {
+        $bytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name))
+        if (@($bytes | Where-Object { $_ -gt 127 }).Count) { throw "$name has non-ASCII bytes" }
+    }
+    $true
+}
+if ($failures) { throw "$failures of 10 checks failed" }

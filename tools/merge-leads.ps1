@@ -11,7 +11,7 @@ param(
     [string] $Ledger = '',
     # Titles matching this get +2, others -2 (empty string turns it off). Added after the head-to-head showed
     # off-topic Show HN repos (budget apps, games) filling the top 12.
-    [string] $Topic = '(?i)\b(ai|llms?|gpt|agents?|agentic|claude|codex|copilot|cursor|mcp|skills?|prompts?|rag|inference|models?|gemini|qwen|llama|whisper|ollama|vibe[- ]?cod\w*|coding assistant)\b|大模型|智能体|提示词'
+    [string] $Topic = '(?i)\b(ai|llms?|gpt|agents?|agentic|claude|codex|copilot|cursor|mcp|skills?|prompts?|rag|inference|models?|gemini|qwen|llama|whisper|ollama|vibe[- ]?cod\w*|coding assistant)\b|\u5927\u6A21\u578B|\u667A\u80FD\u4F53|\u63D0\u793A\u8BCD'   # Chinese terms escaped: 5.1 reads BOM-less files as ANSI
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lead-key.ps1')
