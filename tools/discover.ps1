@@ -21,6 +21,10 @@ param(
     # and never reach the front page. About 36 stories a day; newest first within -Limit.
     [switch] $HNStories,
     [string[]] $HNQuery = @('coding agent', 'AI agents', 'claude code', 'codex', 'MCP', 'agent skills'),
+    # -Reddit reads the public Arctic Shift archive (no account; Reddit itself answered 403 to last30days on 2026-11-27).
+    # The archive rate-limits bursts ("Timeout. Maybe slow down a bit"), so requests are spaced 1 s apart.
+    [switch] $Reddit,
+    [string[]] $Subreddit = @('LocalLLaMA', 'ClaudeAI', 'ChatGPTCoding', 'ClaudeCode'),
     # Also write each source's leads to <OutDir>/discover-<source>.json as soon as that source succeeds.
     # A failed source leaves its previous shard untouched; merge with tools/merge-leads.ps1.
     [string] $OutDir = ''
@@ -66,6 +70,7 @@ $successfulFeeds = 0
 $byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
 $sources = @('Show HN', 'HF Daily Papers', 'V2EX')
 if ($HNStories) { $sources += 'HN' }
+if ($Reddit) { $sources += 'Reddit' }
 if ($YouTube) { $sources += 'YouTube' }
 foreach ($source in $sources) {
     try {
@@ -107,6 +112,23 @@ foreach ($source in $sources) {
                         if ($seenHn[$item.objectID]) { continue }
                         $seenHn[$item.objectID] = 1
                         New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds($item.created_at_i)) "$($item.title) [$($item.points)]" "https://news.ycombinator.com/item?id=$($item.objectID)" $item.url
+                    }
+                }
+            }
+            'Reddit' {
+                foreach ($sr in @($Subreddit -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })) {
+                    $before = $end.ToUnixTimeSeconds() + 1
+                    for ($page = 0; $page -lt 10; $page++) {
+                        Start-Sleep -Seconds 1
+                        $uri = "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=$sr&after=$($start.ToUnixTimeSeconds())&before=$before&limit=100&sort=desc&fields=id,title,url,created_utc,score,num_comments"
+                        $posts = @((Read-Feed $uri).data)
+                        foreach ($p in $posts) {
+                            $permalink = "https://www.reddit.com/r/$sr/comments/$($p.id)/"  # permalink is not a valid archive field
+                            $external = if ($p.url -and $p.url -notmatch '^https?://([a-z]+\.)?(reddit\.com|redd\.it)/') { $p.url }
+                            New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds([long]$p.created_utc)) "$($p.title) [r/$sr $($p.score)]" $permalink $external
+                        }
+                        if ($posts.Count -lt 100) { break }
+                        $before = [long]$posts[-1].created_utc
                     }
                 }
             }

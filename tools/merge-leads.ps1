@@ -8,25 +8,29 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Dir,
-    [string] $Ledger = ''
+    [string] $Ledger = '',
+    # Titles matching this get +2, others -2 (empty string turns it off). Added after the head-to-head showed
+    # off-topic Show HN repos (budget apps, games) filling the top 12.
+    [string] $Topic = '(?i)\b(ai|llms?|gpt|agents?|agentic|claude|codex|copilot|cursor|mcp|skills?|prompts?|rag|inference|models?|gemini|qwen|llama|whisper|ollama|vibe[- ]?cod\w*|coding assistant)\b|大模型|智能体|提示词'
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lead-key.ps1')
 if (!$Ledger) { $Ledger = Join-Path (Split-Path $PSScriptRoot -Parent) 'ledger.jsonl' }
 
-$news = 'techcrunch|theverge|bloomberg|reuters|wsj|nytimes|ft\.com|cnbc|businessinsider|zdnet|theregister|arstechnica|wired|forbes|axios|spectrum\.ieee|venturebeat|siliconangle|infoq|404media|engadget|fortune|economist|bbc|theguardian|youtube\.com|x\.com|twitter\.com|linkedin\.com|reddit\.com'
+$news = 'techcrunch|theverge|bloomberg|reuters|wsj|nytimes|ft\.com|cnbc|businessinsider|zdnet|theregister|arstechnica|wired|forbes|axios|spectrum\.ieee|venturebeat|siliconangle|infoq|404media|engadget|fortune|economist|bbc|theguardian|youtube\.com|x\.com|twitter\.com|linkedin\.com'
 $code = 'github\.com|gitlab\.com|codeberg\.org|huggingface\.co|arxiv\.org|sr\.ht'
 function Get-OriginalScore([string] $Title, [string] $Link) {
     $h = 0
     $hostName = ''
     if ($Link) { try { $hostName = ([uri] $Link).Host -replace '^www\.' } catch { } }
-    if (!$hostName -or $hostName -match 'news\.ycombinator\.com|v2ex\.com') { $h -= 1 }   # discussion page only
+    if (!$hostName -or $hostName -match 'news\.ycombinator\.com|v2ex\.com|reddit\.com|redd\.it') { $h -= 1 }   # discussion page only
     elseif ($hostName -match $news) { $h -= 2 }
     elseif ($hostName -match $code) { $h += 2 }
     elseif ($hostName.Split('.').Count -le 3) { $h += 1 }                                 # small own site / blog
     if ($Title -match '(?i)^show hn') { $h += 1 }
     if ($Title -match '(?i)\b(i|we|my|our)\b|what broke|lessons|learned|how i|postmortem|benchmark|measured|tested|\bvs\.?\b|compar|experiment|study|open[- ]source|released?\b|v\d+\.\d') { $h += 1 }
     if ($Title -match '(?i)announc|introduc|launch|funding|raises|acquir|lawsuit|ceo|stock') { $h -= 1 }
+    if ($Topic) { if ($Title -match $Topic) { $h += 2 } else { $h -= 2 } }
     $h
 }
 
