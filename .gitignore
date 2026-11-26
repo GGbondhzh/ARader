@@ -25,3 +25,4 @@ experiments/last30days/profile/
 experiments/last30days/out/engine/
 experiments/video-remotion/*.err
 experiments/claude-md-census/run/
+experiments/claude-md-census/tok/.venv/
