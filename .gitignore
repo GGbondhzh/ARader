@@ -29,3 +29,6 @@ experiments/claude-md-census/tok/.venv/
 
 # read-video temp when the user TEMP is not writable (Codex sandbox)
 .tmp/
+experiments/video-triage/tx/
+experiments/video-triage/clip/
+experiments/video-triage/*.log
