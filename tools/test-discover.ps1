@@ -136,4 +136,29 @@ Check 'Interest takes two thirds of slots, keeps an unfiltered share, and leaves
     $part = @(& $Collector -Since $since -Until $until -Limit 3 -Interest 'tart' -WarningAction SilentlyContinue)
     $none.Count -eq 9 -and 'hn-start' -notin $part.Title
 }
-if ($failures) { throw "$failures of 7 checks failed" }
+Check 'Shards: a source failing on rerun keeps its last shard, and the merge has no duplicates' {
+    $v2[1].title = 'v2-z'   # undo the Chinese-title check
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-shards-" + [guid]::NewGuid().ToString('N'))
+    $ledger = Join-Path $dir 'ledger.jsonl'
+    try {
+        $null = & $Collector -Since $since -Until $until -Limit 10 -OutDir $dir -WarningAction SilentlyContinue
+        $names = @(Get-ChildItem -LiteralPath $dir -Filter 'discover-*.json' | ForEach-Object Name | Sort-Object)
+        if (($names -join ',') -cne 'discover-hf-daily-papers.json,discover-show-hn.json,discover-v2ex.json') { throw "Shards: $($names -join ',')" }
+        $before = Get-Content -LiteralPath (Join-Path $dir 'discover-v2ex.json') -Raw
+        # Mark one HN lead as already known through its GitHub-style project key.
+        Set-Content -LiteralPath $ledger -Value '{"key":"example.org/hn/z","status":"read"}' -Encoding utf8
+        $unavailable = @('www.v2ex.com')
+        $null = & $Collector -Since $since -Until $until -Limit 10 -OutDir $dir -WarningAction SilentlyContinue
+        $unavailable = @()
+        if ((Get-Content -LiteralPath (Join-Path $dir 'discover-v2ex.json') -Raw) -cne $before) { throw 'Failed source overwrote its shard' }
+        if (@(Get-ChildItem -LiteralPath $dir -Filter '*.partial').Count) { throw 'Left a partial file' }
+        $merged = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger)
+        $keys = @($merged | ForEach-Object Key)
+        if ($keys.Count -ne 12 -or @($keys | Select-Object -Unique).Count -ne 12) { throw "Merged $($keys.Count) rows, $(@($keys | Select-Object -Unique).Count) unique" }
+        $hnz = @($merged | Where-Object Key -eq 'example.org/hn/z')
+        if ($hnz.Count -ne 1 -or !$hnz[0].Known -or $merged[-1].Key -ne 'example.org/hn/z') { throw 'Known lead not flagged or not ranked last' }
+        if (@($merged | Where-Object { $_.TimeUtc -isnot [string] -or $_.TimeUtc -notmatch 'Z$' }).Count) { throw 'TimeUtc lost its ISO string form' }
+        Test-Path -LiteralPath (Join-Path $dir 'merged.json')
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if ($failures) { throw "$failures of 8 checks failed" }

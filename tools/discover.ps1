@@ -2,7 +2,7 @@
 # -Interest 'agent','video gen' looks at the whole window (HN: newest 1000) and gives two thirds of each
 # source's slots to titles where a word starts with one of these; the rest stays newest-first, unfiltered.
 # With powershell -File, pass one comma-separated string.
-# -YouTube (needs yt-dlp) adds YouTube search: each interest word (default 'AI agent') is searched with YouTube's
+# -YouTube (needs yt-dlp) adds YouTube search: each -YouTubeQuery phrase is searched with YouTube's
 # upload-date filter (today when the window is <= 2 days, else this week), then exact upload times are fetched and
 # cut to the window. All YouTube slots are query-matched; the unfiltered share comes from the other sources.
 # Costs about 2-3 s per returned video (2026-11-27: 6 videos in 15 s).
@@ -12,7 +12,13 @@ param(
     [DateTimeOffset] $Since = $Until.AddDays(-1),
     [ValidateRange(1, 100)] [int] $Limit = 12,
     [string[]] $Interest = @(),
-    [switch] $YouTube
+    [switch] $YouTube,
+    # YouTube search phrases. Kept separate from -Interest: single prefix words like 'search' pull unrelated
+    # videos (2026-11-27: a family vlog), while title-prefix matching suits the other feeds.
+    [string[]] $YouTubeQuery = @('claude code', 'codex cli', 'AI agent skills', 'MCP server'),
+    # Also write each source's leads to <OutDir>/discover-<source>.json as soon as that source succeeds.
+    # A failed source leaves its previous shard untouched; merge with tools/merge-leads.ps1.
+    [string] $OutDir = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -86,7 +92,7 @@ foreach ($source in $sources) {
                 # Windows PowerShell 5.1 turns redirected native stderr (yt-dlp warnings) into errors; Stop would abort.
                 $ErrorActionPreference = 'Continue'
                 $filter = if (($end - $start).TotalDays -le 2) { 'EgIIAg%3D%3D' } else { 'EgIIAw%3D%3D' }  # today / this week
-                $queries = if ($Interest) { @($Interest -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ }) } else { @('AI agent') }
+                $queries = @($YouTubeQuery -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
                 $per = [math]::Max(2, [math]::Ceiling($Limit / $queries.Count))
                 $seen = @{}
                 $ids = foreach ($q in $queries) {
@@ -108,14 +114,27 @@ foreach ($source in $sources) {
                 $ErrorActionPreference = 'Stop'
             }
         }
-        if ($leads) {
+        $picked = @(if ($leads) {
             $sorted = @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime))
             if ($terms) {
                 $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($Limit * 2 / 3)))
                 $rest = @($sorted | Where-Object { $_ -notin $match } | Select-Object -First ($Limit - $match.Count))
                 $sorted | Where-Object { $_ -in $match -or $_ -in $rest }
             } else { $sorted | Select-Object -First $Limit }
+        })
+        if ($OutDir) {
+            if (!(Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
+            $slug = ($source.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+            $shard = Join-Path $OutDir "discover-$slug.json"
+            $doc = [ordered]@{
+                source = $source; since = $start.ToString('o'); until = $end.ToString('o')
+                fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); interest = @($Interest); leads = $picked
+            }
+            # Write then rename so a crash never leaves a half shard.
+            [IO.File]::WriteAllText("$shard.partial", (ConvertTo-Json -InputObject $doc -Depth 5), [Text.UTF8Encoding]::new($false))
+            Move-Item -LiteralPath "$shard.partial" -Destination $shard -Force
         }
+        $picked
         $successfulFeeds++
     } catch {
         Write-Warning "$source unavailable: $($_.Exception.Message)"

@@ -17,14 +17,7 @@ if (!$Root) { $Root = Split-Path $PSScriptRoot -Parent }   # 5.1 -File leaves it
 $file = Join-Path $Root 'ledger.jsonl'
 $statuses = 'seen', 'read', 'tried', 'adopted', 'parked', 'rejected', 'blocked'
 
-function Get-LeadKey([string] $Url) {
-    if ($Url -match '(?:arxiv\.org/(?:abs|pdf|html)|huggingface\.co/papers)/(\d{4}\.\d{4,5})') { return "paper:$($Matches[1])" }
-    if ($Url -match '^https?://(?:www\.)?github\.com/([^/?#]+)/([^/?#]+)') { return "gh:$($Matches[1])/$($Matches[2] -replace '\.git$')".ToLowerInvariant() }
-    $u = [uri] $Url
-    if (!$u.IsAbsoluteUri -or $u.Scheme -notin 'http', 'https') { throw "Need an http(s) url: $Url" }
-    $query = @($u.Query.TrimStart('?') -split '&' | Where-Object { $_ -and $_ -notmatch '^(utm_|ref=|share|spm)' } | Sort-Object) -join '&'
-    ($u.Host -replace '^www\.').ToLowerInvariant() + $u.AbsolutePath.TrimEnd('/') + $(if ($query) { "?$query" })
-}
+. (Join-Path $PSScriptRoot 'lead-key.ps1')   # Get-LeadKey
 
 $n = 0
 $rows = @(if (Test-Path -LiteralPath $file) {
