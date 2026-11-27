@@ -46,3 +46,13 @@ experiments/image-gen/out/comfy/
 experiments/image-gen/judge*/pairs/
 experiments/image-gen/*.log
 experiments/image-gen/judge*/*.log
+
+# Anime experiment: renders, blind-judge images and LoRA files are reproducible from job files (fixed seeds); trainer env per lora/SETUP.md
+experiments/anime/out/comfy/
+experiments/anime/judge_*/grids/
+experiments/anime/judge_*/pairs/
+experiments/anime/lora/judge/pairs/
+experiments/anime/lora/models/
+experiments/anime/*.log
+experiments/anime/judge_*/*.log
+experiments/anime/lora/judge/*.log
