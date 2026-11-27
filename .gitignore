@@ -37,3 +37,12 @@ experiments/reddit-weight/*.log
 experiments/pstack-fv/codex-run.log
 experiments/rank-signal/w3-shards/
 experiments/pstack-blast/codex-run.log
+
+# Local image-gen (skill local-image-gen): models ~31 GB, rebuild with bash tools/image/download.sh
+tools/image/base/
+tools/image/out/
+# Round-1 renders and blind pairs are reproducible from experiments/image-gen job files (fixed seeds)
+experiments/image-gen/out/comfy/
+experiments/image-gen/judge*/pairs/
+experiments/image-gen/*.log
+experiments/image-gen/judge*/*.log
