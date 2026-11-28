@@ -1,0 +1,105 @@
+# Dispatch one task to a local agent CLI with the reasoning effort picked per task, escalating only when a check fails.
+#   pwsh tools/dispatch.ps1 -Agent agy -Kind code -PromptFile TASK.md -Dir <workdir> -Check 'node test.mjs sheet.mjs'
+#   pwsh tools/dispatch.ps1 -Agent codex -Kind judge -Prompt '...' -Dir <workdir>
+# Kind -> starting effort: judge = low; code = low when -Check is given, else medium; design / debug = medium.
+# -Effort <level> overrides the start. With -Check (a command run in -Dir, exit 0 = pass) a failed attempt is retried
+# one rung higher (low -> medium -> high -> xhigh), up to -MaxEffort, in the same -Dir with the check output appended.
+# Quota guard before every attempt: codex via tools/codex-quota.ps1, agy via `agy -p /quota` (5h < 10 or week < 25
+# -> stop). Claude has no quota CLI: the caller checks its session usage tool first.
+# Every attempt is appended as one JSON line to -Log (default <Dir>/dispatch.jsonl). Keep this file ASCII.
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory)][ValidateSet('codex', 'claude', 'agy')] [string] $Agent,
+    [string] $Prompt, [string] $PromptFile,
+    [ValidateSet('judge', 'code', 'design', 'debug')] [string] $Kind = 'code',
+    [ValidateSet('auto', 'low', 'medium', 'high', 'xhigh')] [string] $Effort = 'auto',
+    [ValidateSet('low', 'medium', 'high', 'xhigh')] [string] $MaxEffort = 'high',
+    [Parameter(Mandatory)] [string] $Dir,
+    [string] $Check,
+    [string] $ClaudeTools = 'Read,Write,Edit,Glob,Grep',
+    [string] $Log,
+    [switch] $NoQuotaGuard
+)
+$ErrorActionPreference = 'Stop'
+$ladder = 'low', 'medium', 'high', 'xhigh'
+if ($PromptFile) { $Prompt = Get-Content -Raw $PromptFile }
+if (!$Prompt) { throw 'give -Prompt or -PromptFile' }
+New-Item -ItemType Directory -Force $Dir | Out-Null
+$Dir = (Resolve-Path $Dir).Path
+if (!$Log) { $Log = Join-Path $Dir 'dispatch.jsonl' }
+$repo = Split-Path $PSScriptRoot
+
+function Get-StartEffort {
+    if ($Effort -ne 'auto') { return $Effort }
+    switch ($Kind) { 'judge' { 'low' } 'code' { if ($Check) { 'low' } else { 'medium' } } default { 'medium' } }
+}
+
+function Test-Quota {
+    if ($NoQuotaGuard) { return $true }
+    if ($Agent -eq 'codex') {
+        & pwsh -NoProfile -File (Join-Path $repo 'tools/codex-quota.ps1') -Min5h 10 -MinWeek 25 | Out-Null
+        return ($LASTEXITCODE -eq 0)
+    }
+    if ($Agent -eq 'agy') {
+        $rows = & agy -p '/quota' 2>$null | Where-Object { $_ -match '^Gemini Models\t' }
+        if (!$rows) { return $false }
+        foreach ($r in $rows) {
+            $pct = [int](($r -split "`t")[2] -replace '%', '')
+            if ($r -match 'Five Hour' -and $pct -lt 10) { return $false }
+            if ($r -match 'Weekly' -and $pct -lt 25) { return $false }
+        }
+        return $true
+    }
+    return $true
+}
+
+function Invoke-Agent([string] $level, [string] $text) {
+    Push-Location $Dir
+    try {
+        switch ($Agent) {
+            'codex' {
+                $exe = (Get-ChildItem "$env:LOCALAPPDATA\OpenAI\Codex\bin\*\codex.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+                $text | & $exe exec -m gpt-6.2-sol -c "model_reasoning_effort=`"$level`"" -s workspace-write --skip-git-repo-check -C $Dir - 2>&1 | Out-String
+            }
+            'claude' {
+                $text | & "$HOME\.local\bin\claude.exe" -p --model claude-opus-5-5 --effort $level --output-format json --permission-mode acceptEdits --allowedTools $ClaudeTools 2>&1 | Out-String
+            }
+            'agy' {
+                & agy -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
+            }
+        }
+    } finally { Pop-Location }
+}
+
+$level = Get-StartEffort
+$maxIdx = [array]::IndexOf($ladder, $MaxEffort)
+if ([array]::IndexOf($ladder, $level) -gt $maxIdx) { $level = $MaxEffort }
+$text = $Prompt
+$attempt = 0
+while ($true) {
+    $attempt++
+    if (!(Test-Quota)) {
+        $row = [ordered]@{ agent = $Agent; kind = $Kind; attempt = $attempt; effort = $level; status = 'quota-stop' }
+        ($row | ConvertTo-Json -Compress) | Add-Content $Log
+        [pscustomobject]$row
+        exit 2
+    }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $out = Invoke-Agent $level $text
+    $sw.Stop()
+    $out | Set-Content (Join-Path $Dir "agent-$attempt-$level.log")
+    $pass = $null; $checkOut = ''
+    if ($Check) {
+        Push-Location $Dir
+        try { $checkOut = (& pwsh -NoProfile -Command $Check 2>&1 | Out-String); $pass = ($LASTEXITCODE -eq 0) } finally { Pop-Location }
+    }
+    $row = [ordered]@{ agent = $Agent; kind = $Kind; attempt = $attempt; effort = $level; seconds = [math]::Round($sw.Elapsed.TotalSeconds); pass = $pass; status = if ($null -eq $pass) { 'done' } elseif ($pass) { 'pass' } else { 'fail' } }
+    ($row | ConvertTo-Json -Compress) | Add-Content $Log
+    [pscustomobject]$row
+    if ($null -eq $pass -or $pass) { exit 0 }
+    $idx = [array]::IndexOf($ladder, $level)
+    if ($idx -ge $maxIdx) { exit 1 }
+    $level = $ladder[$idx + 1]
+    $tail = ($checkOut -split "`n" | Select-Object -Last 40) -join "`n"
+    $text = $Prompt + "`n`nA previous attempt in this directory failed this acceptance check (``$Check``). Its output:`n" + $tail + "`nFix the work so the check passes."
+}
