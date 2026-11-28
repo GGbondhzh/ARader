@@ -64,7 +64,7 @@
 
 同日用户另定“自由实验”指令（见 [AGENTS.md](AGENTS.md)）：分工不受 60/40 约束，本机所有 AI 一起跑，每家的 5 小时剩余都不足 10% 才停。某一家 5 小时不足 10% 或周额度低于 25% 就不再给它派活，其余继续；已经派出的那一项跑完为止。读不到某家额度时按不够处理。
 
-1. Codex 查 `./tools/codex-quota.ps1 -Min5h 10 -MinWeek 25`，退出码非 0 就不派；读不到按不够处理。Claude 查会话的套餐用量工具。Antigravity（`agy`）查 `agy -p /quota`，不耗额度，看“Gemini Models”两行（Claude/GPT 模型另算一池）。派 Gemini 4 Neon 时显式写档位：判断活和规格写死的编码活用 `gemini-4-neon-low`，自由实验默认 `gemini-4-neon-medium`；不写会落到默认 high，同样的活约 2.5 倍消耗、分数没变（[记录](experiments/agy-neon-effort/RESULT.md)）。
+1. 每次分配前跑 `./tools/quota.ps1`：一张表列出 claude、codex、agy 的 5 小时和周剩余，`usable` 按上面的 10 / 25 判定，读不到的按不够处理。它分别调用 `claude -p /usage`、`./tools/codex-quota.ps1` 和 `agy -p /quota`，都不开对话、不耗额度（agy 只看“Gemini Models”两行，Claude/GPT 模型另算一池）。主导 agent 按剩余多少和任务性质分配：剩余多的一家多做；周额度消耗快的（实测 agy 每用 5 小时额度 1 点约耗周额度 0.27 点）少派长任务。派 Gemini 4 Neon 时显式写档位：判断活和规格写死的编码活用 `gemini-4-neon-low`，自由实验默认 `gemini-4-neon-medium`；不写会落到默认 high，同样的活约 2.5 倍消耗、分数没变（[记录](experiments/agy-neon-effort/RESULT.md)）。
    **派活统一走 `./tools/dispatch.ps1`**（2026-11-28）：`-Agent codex|claude|agy -Kind judge|code|design|debug` 自动定起始档（judge 用 low；code 带 `-Check` 验收命令时用 low，否则 medium；design、debug 用 medium），`-Check` 不过就在同一目录带上失败输出升一档重试，到 `-MaxEffort`（默认 high）为止；每次尝试前查 Codex/agy 额度，过线就停，逐次记 `dispatch.jsonl`。档位按“验收不过才升”选，不按耐用性预设：同题测试里各档分数相同，额度差 2–9 倍（[记录](experiments/agy-neon-effort/RESULT.md)）。三家升档路径冒烟已过；额度停手分支未测。主会话不能给自己换档（应用拒绝，防止会话悄悄改自己的花费），但可以在会话内派 Opus 5.5 子 agent 并给它定档：2026-11-28 用户要求派活自动选档，所以 Claude 主会话派子 agent 时按上面同一套 Kind 规则给 `effort`（判断活 low，编码、设计、排错 medium，验收不过升档），实测 low 档子 agent 正确完成只读统计；它开出的子会话可用 `set_session_effort` 换档，不高于主会话档位时不弹窗，更高要用户批准。
 2. 先跑一次量出单次消耗，再按剩余量定次数。长任务逐个派，每次派前重查，各组轮流跑。2026-11-25 实测：答题约 0.7 个百分点（5 小时窗口），编译 45 篇摘要 5 点。
 3. 需要没看过答案的会话时，出题者自己作答不算样本；额度不够就少跑并写明次数。
