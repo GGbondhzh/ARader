@@ -64,7 +64,7 @@
 
 同日用户另定“自由实验”指令（见 [AGENTS.md](AGENTS.md)）：分工不受 60/40 约束，本机所有 AI 一起跑，每家的 5 小时剩余都不足 10% 才停。某一家 5 小时不足 10% 或周额度低于 25% 就不再给它派活，其余继续；已经派出的那一项跑完为止。读不到某家额度时按不够处理。
 
-1. Codex 查 `./tools/codex-quota.ps1 -Min5h 10 -MinWeek 25`，退出码非 0 就不派；读不到按不够处理。Claude 查会话的套餐用量工具。
+1. Codex 查 `./tools/codex-quota.ps1 -Min5h 10 -MinWeek 25`，退出码非 0 就不派；读不到按不够处理。Claude 查会话的套餐用量工具。Antigravity（`agy`）查 `agy -p /quota`，不耗额度，看“Gemini Models”两行（Claude/GPT 模型另算一池）。派 Gemini 4 Neon 时显式写档位：判断活和规格写死的编码活用 `gemini-4-neon-low`，自由实验默认 `gemini-4-neon-medium`；不写会落到默认 high，同样的活约 2.5 倍消耗、分数没变（[记录](experiments/agy-neon-effort/RESULT.md)）。
 2. 先跑一次量出单次消耗，再按剩余量定次数。长任务逐个派，每次派前重查，各组轮流跑。2026-11-25 实测：答题约 0.7 个百分点（5 小时窗口），编译 45 篇摘要 5 点。
 3. 需要没看过答案的会话时，出题者自己作答不算样本；额度不够就少跑并写明次数。
 4. 重置券由用户决定，agent 不使用。两个停手数字为本站暂定。
