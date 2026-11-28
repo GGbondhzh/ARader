@@ -43,6 +43,19 @@ try {
     Check 'flag clears once another method works' ((Brief) -match 'blocked twice\): 0')
     $null = Add @{ url = 'https://d.example'; source = 'B'; status = 'parked'; due = '2026-01-01'; note = 'later' }
     Check 'due item surfaces' ((Brief) -match 'due for another look \(1,')
+    $jHash = @{ url = 'https://json-same.example/1'; source = 'J'; status = 'tried'; changed = 'c'; note = 'same' }
+    $jA = Add $jHash
+    $jB = & $k -Root $root -AddJson ($jHash | ConvertTo-Json -Compress)
+    Check 'AddJson matches Add in-process' ($jA.key -eq $jB.key -and $jA.source -eq $jB.source -and $jA.status -eq $jB.status -and $jA.changed -eq $jB.changed -and $jA.note -eq $jB.note)
+    $jCross = '{"url":"https://json-cross.example/1","source":"Cross","status":"read","note":"from-child"}'
+    $jArg = if ($PSVersionTable.PSVersion.Major -lt 7) { $jCross.Replace('"', '\"') } else { $jCross }
+    $null = & powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -File $k -Root $root -AddJson $jArg
+    Check 'AddJson works across powershell.exe -File process' ($LASTEXITCODE -eq 0 -and ((& $k -Root $root -Find 'json-cross.example') -join "`n") -match 'from-child')
+    Check 'AddJson refuses invalid JSON' (Throws { & $k -Root $root -AddJson '{broken' })
+    Check 'AddJson refuses non-object JSON' ((Throws { & $k -Root $root -AddJson '[1,2]' }) -and (Throws { & $k -Root $root -AddJson '"str"' }))
+    $jStdin = '{"url":"https://json-stdin.example/1","source":"Stdin","status":"read","note":"via pipe"}'
+    $null = $jStdin | & powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -Command "& '$k' -Root '$root' -AddJson -"
+    Check 'AddJson - reads JSON from stdin across processes' ($LASTEXITCODE -eq 0 -and ((& $k -Root $root -Find 'json-stdin.example') -join "`n") -match 'via pipe')
     foreach ($i in 1..300) { [IO.File]::AppendAllText("$root/ledger.jsonl", (@{ date = '2026-01-01'; key = "o$i"; url = "https://o.example/$i"; source = "Old$i"; status = 'seen'; note = 'n' } | ConvertTo-Json -Compress) + "`n") }
     Check 'brief stays under 60 lines with 300 old leads' (@(& $k -Root $root).Count -lt 60)
     [IO.File]::AppendAllText("$root/ledger.jsonl", "broken`n")

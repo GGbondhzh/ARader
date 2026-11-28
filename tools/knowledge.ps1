@@ -4,11 +4,13 @@
 #   ./tools/knowledge.ps1 -Find video,render       ledger + notes + local skills
 #   ./tools/knowledge.ps1 -Plan 10                 split a review budget over sources
 #   ./tools/knowledge.ps1 -Add @{url='..';source='V2EX';status='read';note='..'}
+#   ./tools/knowledge.ps1 -AddJson '{"url":"..","source":"V2EX","status":"read","note":".."}'  # cross-process / sandbox (or -AddJson - via stdin)
 [CmdletBinding(DefaultParameterSetName = 'Brief')]
 param(
     [Parameter(ParameterSetName = 'Find', Mandatory)] [string[]] $Find,
     [Parameter(ParameterSetName = 'Plan', Mandatory)] [ValidateRange(1, 200)] [int] $Plan,
     [Parameter(ParameterSetName = 'Add', Mandatory)] [hashtable] $Add,
+    [Parameter(ParameterSetName = 'AddJson', Mandatory)] [string] $AddJson,
     [string] $Root,
     [datetime] $Today = (Get-Date)
 )
@@ -69,8 +71,18 @@ function Get-SourceScore {
     }
 }
 
+if ($PSCmdlet.ParameterSetName -eq 'AddJson') {
+    $raw = if ($AddJson -eq '-') { [Console]::In.ReadToEnd() } else { $AddJson }
+    $trimmed = if ($null -eq $raw) { '' } else { $raw.Trim() }
+    if (!$trimmed) { throw 'AddJson is empty; expected a JSON object.' }
+    try { $obj = $trimmed | ConvertFrom-Json } catch { throw "AddJson is not valid JSON: $($_.Exception.Message)" }
+    if (!$trimmed.StartsWith('{') -or $null -eq $obj -or $obj -isnot [pscustomobject]) { throw 'AddJson must be a JSON object.' }
+    $Add = @{}
+    foreach ($p in $obj.PSObject.Properties) { $Add[$p.Name] = $p.Value }
+}
+
 switch ($PSCmdlet.ParameterSetName) {
-    'Add' {
+    { $_ -in 'Add', 'AddJson' } {
         $extra = @($Add.Keys | Where-Object { $_ -notin 'url', 'source', 'via', 'status', 'note', 'changed', 'reopen', 'due', 'method' })
         if ($extra) { throw "Unknown fields: $($extra -join ', ')" }
         if ($Add.status -notin $statuses) { throw "status must be one of: $($statuses -join ', ')" }
