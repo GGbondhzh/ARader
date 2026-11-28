@@ -33,6 +33,11 @@ if (!$line) { throw 'Codex quota could not be read' }
 $limits = ($line | ConvertFrom-Json).result.rateLimits
 $windows = @($limits.primary, $limits.secondary | Where-Object { $_ })
 if (!$windows) { throw 'Codex quota reply has no windows' }
+# A floor on a window the reply does not carry is unreadable, not "enough" (2026-11-29 audit lead).
+$hasWeek = @($windows | Where-Object { $_.windowDurationMins -ge 10080 }).Count -gt 0
+$has5h = @($windows | Where-Object { $_.windowDurationMins -lt 10080 }).Count -gt 0
+if ($MinWeek -gt 0 -and !$hasWeek) { throw 'Codex quota reply has no weekly window' }
+if ($Min5h -gt 0 -and !$has5h) { throw 'Codex quota reply has no 5h window' }
 $low = $false
 foreach ($w in $windows) {
     $week = $w.windowDurationMins -ge 10080

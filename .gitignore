@@ -56,3 +56,10 @@ experiments/anime/lora/models/
 experiments/anime/*.log
 experiments/anime/judge_*/*.log
 experiments/anime/lora/judge/*.log
+
+# Douyin hotlist backups: shallow clones at the SHAs listed in experiments/douyin-hotlist/VENDOR.md
+experiments/douyin-hotlist/vendor/
+experiments/douyin-hotlist/*/node_modules/
+experiments/douyin-hotlist/*/agent-*.log
+experiments/security-audit/run-*/
+tools/douyin/node_modules/
