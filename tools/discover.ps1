@@ -6,6 +6,7 @@
 # upload-date filter (today when the window is <= 2 days, else this week), then exact upload times are fetched and
 # cut to the window. All YouTube slots are query-matched; the unfiltered share comes from the other sources.
 # Costs about 2-3 s per returned video (2026-11-27: 6 videos in 15 s).
+# -GitHubTrending adds GitHub's trend snapshots (monthly covered 10/19 repos in the 2026-11-29 check); sample daily to build history.
 [CmdletBinding()]
 param(
     [DateTimeOffset] $Until = [DateTimeOffset]::UtcNow,
@@ -29,7 +30,9 @@ param(
     # A failed source leaves its previous shard untouched; merge with tools/merge-leads.ps1.
     [string] $OutDir = '',
     # Maximum Algolia pages to fetch per ordinary HN keyword.
-    [ValidateRange(1, 2147483647)] [int] $HNPageBudget = 5
+    [ValidateRange(1, 2147483647)] [int] $HNPageBudget = 5,
+    [switch] $GitHubTrending,
+    [string[]] $GitHubTrendingSince = @('daily','weekly','monthly')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,11 +51,32 @@ function Read-Feed([string] $Uri) {
     Invoke-RestMethod -Uri $Uri -TimeoutSec 15 -MaximumRetryCount 1 -RetryIntervalSec 1
 }
 
+function ConvertFrom-TrendingHtml([string] $Html) {
+    foreach ($row in [regex]::Matches($Html, '(?is)<article\b[^>]*\bclass="[^"]*\bBox-row\b[^"]*"[^>]*>(.*?)</article>')) {
+        $body = $row.Groups[1].Value
+        $repo = [regex]::Match($body, '(?is)<h2\b[^>]*>\s*<a\b[^>]*\bhref="/([a-z0-9-]+/[a-z0-9_.-]+)"')
+        $stars = [regex]::Match($body, '(?is)>\s*([0-9][0-9,]*)\s+stars?\s+(today|this week|this month)\s*</span>')
+        if (!$repo.Success -or !$stars.Success) { continue }
+        $description = [regex]::Match($body, '(?is)<p\b[^>]*>(.*?)</p>').Groups[1].Value -replace '<[^>]*>', ''
+        $description = [Net.WebUtility]::HtmlDecode($description) -replace '\s+', ' '
+        [pscustomobject]@{
+            Repo = $repo.Groups[1].Value
+            Description = $description.Trim()
+            Stars = [long] ($stars.Groups[1].Value -replace ',', '')
+            Period = $stars.Groups[2].Value
+        }
+    }
+}
+
 function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project) {
     if ($Time -ge $start -and $Time -lt $end -and $Title -and $Url) {
+        $format = 'yyyy-MM-ddTHH:mm:ssZ'
+        if ($Source -eq 'GitHub Trending' -and [DateTimeOffset]::FromUnixTimeSeconds($Time.ToUnixTimeSeconds()) -lt $start) {
+            $format = 'yyyy-MM-ddTHH:mm:ss.fffffffZ'
+        }
         [pscustomobject]@{
             Source = $Source
-            TimeUtc = $Time.UtcDateTime.ToString('yyyy-MM-ddTHH:mm:ssZ')
+            TimeUtc = $Time.UtcDateTime.ToString($format)
             Title = $Title
             Url = $Url
             Project = $Project
@@ -74,6 +98,7 @@ $sources = @('Show HN', 'HF Daily Papers', 'V2EX')
 if ($HNStories) { $sources += 'HN' }
 if ($Reddit) { $sources += 'Reddit' }
 if ($YouTube) { $sources += 'YouTube' }
+if ($GitHubTrending) { $sources += 'GitHub Trending' }
 foreach ($source in $sources) {
     $partOk = 0; $partFail = 0   # sub-requests (HF days, HN pages, Reddit pages): one failing keeps the rest
     try {
@@ -157,6 +182,44 @@ foreach ($source in $sources) {
                     }
                 }
             }
+            'GitHub Trending' {
+                $repos = @{}
+                # Compare and rank by stars per day of the period: raw monthly counts dwarf daily ones and would crowd out
+                # today's newcomers (and dedup must use the same measure, or a repo hot today loses to its monthly row).
+                $days = @{ 'today' = 1; 'this week' = 7; 'this month' = 30 }
+                $periods = @($GitHubTrendingSince -split ',' | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ } | Select-Object -Unique)
+                if (!$periods.Count) { throw 'GitHubTrendingSince is empty; give daily, weekly and/or monthly' }
+                foreach ($period in $periods) {
+                    try {
+                        if ($period -notin 'daily', 'weekly', 'monthly') { throw 'Expected daily, weekly, or monthly' }
+                        $response = Invoke-WebRequest -Uri "https://github.com/trending?since=$period" -TimeoutSec 15 -UseBasicParsing
+                        $time = [DateTimeOffset]::UtcNow
+                        if ($time -ge $end) { $time = $end.AddTicks(-1) }
+                        if ($time -lt $start) { $time = $start }
+                        $reader = [IO.StreamReader]::new($response.RawContentStream, [Text.Encoding]::UTF8)
+                        try { $rows = @(ConvertFrom-TrendingHtml $reader.ReadToEnd()) }
+                        finally { $reader.Dispose() }
+                        if (!$rows.Count) { throw 'No repository rows parsed' }
+                    } catch {
+                        $partFail++
+                        Write-Warning "$source $period failed: $($_.Exception.Message)"
+                        continue
+                    }
+                    $partOk++
+                    foreach ($row in $rows) {
+                        if (!$repos.ContainsKey($row.Repo) -or ($row.Stars / $days[$row.Period]) -gt ($repos[$row.Repo].Stars / $days[$repos[$row.Repo].Period])) {
+                            $repos[$row.Repo] = $row
+                            $row | Add-Member -NotePropertyName Time -NotePropertyValue $time
+                        }
+                    }
+                }
+                foreach ($row in ($repos.Values | Sort-Object -Property @{ Expression = { $_.Stars / $days[$_.Period] }; Descending = $true }, Repo)) {
+                    $url = "https://github.com/$($row.Repo)"
+                    $title = $row.Repo
+                    if ($row.Description) { $title += ": $($row.Description)" }
+                    New-Lead $source $row.Time "$title [+$($row.Stars) stars $($row.Period)]" $url $url
+                }
+            }
             'YouTube' {
                 if (!(Get-Command yt-dlp -ErrorAction SilentlyContinue)) { throw 'yt-dlp not on PATH; see DEPENDENCIES.md' }
                 # Windows PowerShell 5.1 turns redirected native stderr (yt-dlp warnings) into errors; Stop would abort.
@@ -191,7 +254,8 @@ foreach ($source in $sources) {
         }
         if ($partFail -and !$partOk) { throw "all $partFail requests failed" }
         $picked = @(if ($leads) {
-            $sorted = @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime))
+            $sorted = if ($source -eq 'GitHub Trending') { @($leads) }
+                else { @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime)) }
             if ($terms) {
                 $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($take * 2 / 3)))
                 $rest = @($sorted | Where-Object { $_ -notin $match } | Select-Object -First ($take - $match.Count))

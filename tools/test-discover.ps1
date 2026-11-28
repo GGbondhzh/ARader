@@ -24,6 +24,18 @@ for ($i = 0; $i -lt $names.Count; $i++) {
 
 function Get-FixtureReply([uri] $Address, [string] $CommandName) {
     if ($unavailable -contains $Address.Host) { throw "Fixture feed unavailable: $($Address.Host)" }
+    if ($Address.Host -eq 'github.com') {
+        if ($CommandName -ne 'Invoke-WebRequest' -or $Address.AbsolutePath -ne '/trending' -or
+            $Address.Query -notmatch '^\?since=(daily|weekly|monthly)$') { throw "Unexpected Trending request: $Address" }
+        $period = $Matches[1]
+        $trendingRequests.Add($period)
+        if (!$trendingHtml.ContainsKey($period)) { throw "Fixture Trending $period unavailable" }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($trendingHtml[$period])
+        return [pscustomobject]@{
+            RawContentStream = [IO.MemoryStream]::new($bytes)
+            Content = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+        }
+    }
     $payload = switch ($Address.Host) {
         'hn.algolia.com' {
             if ($Address.AbsolutePath -eq '/api/v1/search') {
@@ -263,4 +275,56 @@ Check 'HF links HN paper and repo sightings under the project key and either led
         $true
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
-if ($failures) { throw "$failures of 13 checks failed" }
+Check 'GitHub Trending parses UTF-8, deduplicates periods by gained stars, and stays in the window' {
+    $accent = [char]0xE9
+    $trendingRequests = [Collections.Generic.List[string]]::new()
+    $trendingHtml = @{
+        daily = '<article class="Box-row"><h2><a href="/Owner/repo">Owner / repo</a></h2><p>Daily description</p><span>20 stars today</span></article>'
+        weekly = '<article class="Box-row"><h2><a href="/owner/REPO">owner / REPO</a></h2><span>100 stars this week</span></article>'
+        monthly = @"
+<article class="Box-row">
+  <h2 class="h3"><a href="/other/no-description">other / no-description</a></h2>
+  <a href="/other/no-description/stargazers">9,000</a><span>900 stars this month</span>
+</article>
+<article class="Box-row">
+  <h2 class="h3"><a href="/Owner/repo">Owner / repo</a></h2>
+  <p>Caf${accent} &amp; <b>tools</b></p><span>1,234 stars this month</span>
+</article>
+"@
+    }
+    $trendingArgs = @{ Since = $since.AddMilliseconds(150); Until = $since.AddMilliseconds(250); GitHubTrending = $true; WarningAction = 'SilentlyContinue' }
+    $rows = @(& $Collector @trendingArgs | Where-Object Source -eq 'GitHub Trending')
+    if (($trendingRequests -join ',') -cne 'daily,weekly,monthly' -or $rows.Count -ne 2) { throw 'Expected all three periods and two repositories' }
+    if ($rows[0].Title -cne "Owner/repo: Caf${accent} & tools [+1234 stars this month]" -or
+        $rows[1].Title -cne 'other/no-description [+900 stars this month]' -or
+        $rows[0].Url -cne 'https://github.com/Owner/repo' -or $rows[0].Project -cne $rows[0].Url) {
+        throw 'Trending fields or gained-star order are incorrect'
+    }
+    foreach ($row in $rows) {
+        $time = [DateTimeOffset]::Parse($row.TimeUtc)
+        if ($time -lt $trendingArgs.Since -or $time -ge $trendingArgs.Until) { throw "Trending timestamp outside window: $time" }
+    }
+    $trendingHtml.Remove('weekly')
+    $rows = @(& $Collector @trendingArgs -GitHubTrendingSince 'weekly,monthly' -Limit 1 -WarningVariable trendingWarnings | Where-Object Source -eq 'GitHub Trending')
+    $rows.Count -eq 1 -and $rows[0].Url -ceq 'https://github.com/Owner/repo' -and
+        [bool]($trendingWarnings -match 'GitHub Trending weekly failed')
+}
+Check 'GitHub Trending ranks and deduplicates by stars per day across periods' {
+    # 2026-11-29 review: deduping by raw stars while ranking by stars/day let a repo hot today lose to its monthly row.
+    $trendingRequests = [Collections.Generic.List[string]]::new()
+    $trendingHtml = @{
+        daily = '<article class="Box-row"><h2><a href="/hot/one">hot / one</a></h2><span>200 stars today</span></article>' +
+            '<article class="Box-row"><h2><a href="/tiny/one">tiny / one</a></h2><span>1 star today</span></article>'
+        weekly = '<article class="Box-row"><h2><a href="/mid/week">mid / week</a></h2><span>350 stars this week</span></article>'
+        monthly = '<article class="Box-row"><h2><a href="/hot/one">hot / one</a></h2><span>1,200 stars this month</span></article>' +
+            '<article class="Box-row"><h2><a href="/big/month">big / month</a></h2><span>1,800 stars this month</span></article>'
+    }
+    $trendingArgs = @{ Since = $since.AddMilliseconds(150); Until = $since.AddMilliseconds(250); GitHubTrending = $true; Limit = 10; WarningAction = 'SilentlyContinue' }
+    $rows = @(& $Collector @trendingArgs | Where-Object Source -eq 'GitHub Trending')
+    # per day: hot/one 200 (daily kept over 40 monthly), big/month 60, mid/week 50, tiny/one 1
+    $want = 'hot/one [+200 stars today]', 'big/month [+1800 stars this month]', 'mid/week [+350 stars this week]', 'tiny/one [+1 stars today]'
+    if (($rows.Title -join '|') -cne ($want -join '|')) { throw "Unexpected order: $($rows.Title -join ' | ')" }
+    $rows = @(& $Collector @trendingArgs -GitHubTrendingSince '' -WarningVariable emptyWarnings | Where-Object Source -eq 'GitHub Trending')
+    $rows.Count -eq 0 -and [bool]($emptyWarnings -match 'GitHubTrendingSince is empty')
+}
+if ($failures) { throw "$failures of 15 checks failed" }
