@@ -8,6 +8,7 @@
 # Costs about 2-3 s per returned video (2026-11-27: 6 videos in 15 s).
 # -GitHubTrending adds GitHub's trend snapshots (monthly covered 10/19 repos in the 2026-11-29 check); sample daily to build history.
 # -SkillsTrending adds skills.sh 24h trending skills (covered 10/10 top skills in the 2026-11-29 check); sample once daily.
+# -Trendshift adds the daily homepage snapshot (5/5 repos in the 2026-11-29 check); sample once daily to build history.
 [CmdletBinding()]
 param(
     [DateTimeOffset] $Until = [DateTimeOffset]::UtcNow,
@@ -34,13 +35,15 @@ param(
     [ValidateRange(1, 2147483647)] [int] $HNPageBudget = 5,
     [switch] $GitHubTrending,
     [string[]] $GitHubTrendingSince = @('daily','weekly','monthly'),
-    [switch] $SkillsTrending
+    [switch] $SkillsTrending,
+    [switch] $Trendshift
 )
 
 $ErrorActionPreference = 'Stop'
 if ($Since -ge $Until) { throw 'Since must be earlier than Until.' }
 $start = $Since.ToUniversalTime()
 $end = $Until.ToUniversalTime()
+$snapshotSources = 'GitHub Trending', 'skills.sh Trending', 'Trendshift'   # kept in page order, fetch-time stamps
 
 function Read-Feed([string] $Uri) {
     # Windows PowerShell lacks HTTP retries and guesses a legacy encoding for JSON without a charset.
@@ -113,10 +116,37 @@ function ConvertFrom-SkillsTrendingHtml([string] $Html) {
     $skills
 }
 
+function ConvertFrom-TrendshiftHtml([string] $Html) {
+    $rows = @(foreach ($scriptTag in [regex]::Matches($Html, '(?is)<script\b[^>]*\btype="application/ld\+json"[^>]*>(.*?)</script>')) {
+        # Other ld+json blocks on the page may be empty, broken or arrays; skip them instead of failing the source.
+        $raw = $scriptTag.Groups[1].Value
+        if ([string]::IsNullOrWhiteSpace($raw)) { continue }
+        try { $nodes = @(ConvertFrom-Json -InputObject $raw) } catch { continue }
+        foreach ($list in $nodes) {
+        if ($list.'@type' -ne 'ItemList' -or $list.url -notin 'https://trendshift.io', 'https://trendshift.io/') { continue }
+        foreach ($entry in $list.itemListElement) {
+            if ($entry.'@type' -ne 'ListItem' -or $entry.item.'@type' -ne 'SoftwareSourceCode' -or
+                $entry.position -notmatch '^[1-9][0-9]*$' -or $entry.item.name -notmatch '^[a-z0-9-]+/[a-z0-9_.-]+$') { continue }
+            $project = "https://github.com/$($entry.item.name)"
+            $url = if ($entry.url -match '^https://trendshift\.io/repositories/[0-9]+$') { $entry.url } else { $project }
+            [pscustomobject]@{
+                Repo = $entry.item.name
+                Rank = [int]$entry.position
+                Description = ([string]$entry.item.description -replace '\s+', ' ').Trim()
+                Url = $url
+                Project = $project
+            }
+        }
+        }
+    })
+    if (!$rows.Count) { throw 'No repository rows parsed from the Trendshift homepage ItemList' }
+    $rows | Sort-Object Rank
+}
+
 function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project) {
     if ($Time -ge $start -and $Time -lt $end -and $Title -and $Url) {
         $format = 'yyyy-MM-ddTHH:mm:ssZ'
-        if (($Source -eq 'GitHub Trending' -or $Source -eq 'skills.sh Trending') -and [DateTimeOffset]::FromUnixTimeSeconds($Time.ToUnixTimeSeconds()) -lt $start) {
+        if ($Source -in $snapshotSources -and [DateTimeOffset]::FromUnixTimeSeconds($Time.ToUnixTimeSeconds()) -lt $start) {
             $format = 'yyyy-MM-ddTHH:mm:ss.fffffffZ'
         }
         [pscustomobject]@{
@@ -145,6 +175,7 @@ if ($Reddit) { $sources += 'Reddit' }
 if ($YouTube) { $sources += 'YouTube' }
 if ($GitHubTrending) { $sources += 'GitHub Trending' }
 if ($SkillsTrending) { $sources += 'skills.sh Trending' }
+if ($Trendshift) { $sources += 'Trendshift' }
 foreach ($source in $sources) {
     $partOk = 0; $partFail = 0   # sub-requests (HF days, HN pages, Reddit pages): one failing keeps the rest
     try {
@@ -298,6 +329,20 @@ foreach ($source in $sources) {
                     New-Lead $source $time $title $url $project
                 }
             }
+            'Trendshift' {
+                $response = Invoke-WebRequest -Uri 'https://trendshift.io/' -TimeoutSec 15 -UseBasicParsing
+                $time = [DateTimeOffset]::UtcNow
+                if ($time -ge $end) { $time = $end.AddTicks(-1) }
+                if ($time -lt $start) { $time = $start }
+                $reader = [IO.StreamReader]::new($response.RawContentStream, [Text.Encoding]::UTF8)
+                try { $rows = @(ConvertFrom-TrendshiftHtml $reader.ReadToEnd()) }
+                finally { $reader.Dispose() }
+                foreach ($row in $rows) {
+                    $title = $row.Repo
+                    if ($row.Description) { $title += ": $($row.Description)" }
+                    New-Lead $source $time "$title [Trendshift #$($row.Rank)]" $row.Url $row.Project
+                }
+            }
             'YouTube' {
                 if (!(Get-Command yt-dlp -ErrorAction SilentlyContinue)) { throw 'yt-dlp not on PATH; see DEPENDENCIES.md' }
                 # Windows PowerShell 5.1 turns redirected native stderr (yt-dlp warnings) into errors; Stop would abort.
@@ -332,7 +377,7 @@ foreach ($source in $sources) {
         }
         if ($partFail -and !$partOk) { throw "all $partFail requests failed" }
         $picked = @(if ($leads) {
-            $sorted = if ($source -eq 'GitHub Trending' -or $source -eq 'skills.sh Trending') { @($leads) }
+            $sorted = if ($source -in $snapshotSources) { @($leads) }
                 else { @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime)) }
             if ($terms) {
                 $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($take * 2 / 3)))

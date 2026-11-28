@@ -1,4 +1,5 @@
 # Exercise the collector with fixed replies and this PowerShell's real HTTP parameter binder.
+# -Trendshift covers a daily snapshot (5/5 repos in the 2026-11-29 check); sample once daily to build history.
 [CmdletBinding()]
 param([string] $Collector)
 
@@ -43,6 +44,12 @@ function Get-FixtureReply([uri] $Address, [string] $CommandName) {
             RawContentStream = [IO.MemoryStream]::new($bytes)
             Content = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
         }
+    }
+    if ($Address.Host -eq 'trendshift.io') {
+        if ($CommandName -ne 'Invoke-WebRequest' -or $Address.PathAndQuery -ne '/') { throw "Unexpected Trendshift request: $Address" }
+        $trendshiftRequests.Add($Address)
+        $bytes = [Text.Encoding]::UTF8.GetBytes($trendshiftHtml)
+        return [pscustomobject]@{ RawContentStream = [IO.MemoryStream]::new($bytes) }
     }
     $payload = switch ($Address.Host) {
         'hn.algolia.com' {
@@ -387,4 +394,44 @@ Check 'skills.sh Trending survives escaped quotes, backslashes, brackets and uni
     $skillsTrendingHtml = '<html><body><script>self.__next_f.push([1,"0:{\"initialSkills\":[{\"id\":\"x\"}]}"])</script></body></html>'
     $none = @(& $Collector @skillsArgs -WarningVariable noIdWarnings | Where-Object Source -eq 'skills.sh Trending')
     $none.Count -eq 0 -and [bool]($noIdWarnings -match 'no rows with source and skillId')
-}if ($failures) { throw "$failures of 17 checks failed" }
+}
+Check 'Trendshift reads homepage JSON-LD, preserves rank order and window, and warns on empty data' {
+    $accent = [char]0xE9
+    $trendshiftRequests = [Collections.Generic.List[uri]]::new()
+    # Broken, empty and array ld+json blocks before the real list must be skipped (2026-11-29 review).
+    $trendshiftHtml = @'
+<script type="application/ld+json"></script><script type="application/ld+json">{not json</script><script type="application/ld+json">[{"@type":"Organization"}]</script>
+<div hidden id="S:2"><script type="application/ld+json">
+{"@context":"https://schema.org","@type":"ItemList","url":"https://trendshift.io","numberOfItems":2,"itemListElement":[
+  {"@type":"ListItem","position":2,"item":{"@type":"SoftwareSourceCode","name":"a/second"}},
+  {"@type":"ListItem","position":1,"url":"https://trendshift.io/repositories/42","item":{"@type":"SoftwareSourceCode","name":"z/first","description":"CafACCENT \"quote\" \\ [x]\nmore"}}
+]}
+</script></div>
+'@
+    $trendshiftHtml = $trendshiftHtml.Replace('ACCENT', [string]$accent)
+    $trendshiftArgs = @{ Since = $since.AddMilliseconds(150); Until = $since.AddMilliseconds(250); Trendshift = $true; WarningAction = 'SilentlyContinue' }
+    $rows = @(& $Collector @trendshiftArgs | Where-Object Source -eq 'Trendshift')
+    $firstTitle = 'Caf{0} "quote" \ [x] more' -f $accent
+    if ($trendshiftRequests.Count -ne 1 -or $rows.Count -ne 2 -or
+        $rows[0].Title -cne "z/first: $firstTitle [Trendshift #1]" -or
+        $rows[0].Url -cne 'https://trendshift.io/repositories/42' -or
+        $rows[0].Project -cne 'https://github.com/z/first' -or
+        $rows[1].Title -cne 'a/second [Trendshift #2]' -or
+        $rows[1].Url -cne 'https://github.com/a/second' -or $rows[1].Project -cne $rows[1].Url) {
+        throw 'Unexpected Trendshift rank order or fields'
+    }
+    foreach ($row in $rows) {
+        $time = [DateTimeOffset]::Parse($row.TimeUtc)
+        if ($time -lt $trendshiftArgs.Since -or $time -ge $trendshiftArgs.Until) { throw "Trendshift timestamp outside window: $time" }
+    }
+    $trendshiftArgs.Since = $since
+    $trendshiftArgs.Until = $until
+    foreach ($trendshiftHtml in '<html></html>', '<script type="application/ld+json">{"@type":"ItemList","url":"https://trendshift.io","itemListElement":[]}</script>') {
+        $remaining = @(& $Collector @trendshiftArgs -WarningVariable trendshiftWarnings)
+        if (!$remaining.Count -or 'Trendshift' -in $remaining.Source -or !($trendshiftWarnings -match 'Trendshift unavailable.*No repository rows')) {
+            throw 'Expected a Trendshift warning and successful results from other feeds'
+        }
+    }
+    $true
+}
+if ($failures) { throw "$failures of 18 checks failed" }
