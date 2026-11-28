@@ -21,5 +21,6 @@ try {
     Reset-Copy; Remove-Item "$root/tools/discover.ps1"; Check 'removed script found' ((Run) -match 'missing script tools/discover.ps1')
     Reset-Copy; Edit AGENTS.md 'inventory.ps1 -Query' 'inventory.ps1 -Search'; Check 'renamed parameter found' ((Run) -match 'no parameter -Search')
     Reset-Copy; Edit DEPENDENCIES.md 'pwsh.exe' 'gone-pwsh.exe'; Check 'missing program found' ((Run) -match 'program not found')
+    Reset-Copy; Add-Content -LiteralPath "$root/USER.md" -Value ('x' * 1600) -Encoding UTF8; Check 'oversized USER.md found' ((Run) -match 'USER.md has \d+ characters')
 } finally { if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force } }
 if ($script:fail) { throw "$script:fail failed" }

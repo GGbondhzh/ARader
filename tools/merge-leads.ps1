@@ -5,16 +5,21 @@
 # Score favours author-original links and first-hand titles. 2026-11-27 blind test on 250 HN stories, 12-item budget,
 # two judges who opened the pages: Score 15/15 points vs newest 10/11 vs HN points 9/8
 # (experiments/rank-signal). Runs on PowerShell 5.1 and 7.
+# Feedback adds source adjustments (sum capped at +/-3), or -10 for an unwanted identity.
+# 2026-11-29 personal agent: inspired by Linger Dreaming, using only explicit report feedback to steer ranking.
+# Pass -Feedback '' to disable it.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Dir,
     [string] $Ledger = '',
     # Titles matching this get +2, others -2 (empty string turns it off). Added after the head-to-head showed
     # off-topic Show HN repos (budget apps, games) filling the top 12.
-    [string] $Topic = '(?i)(?<![a-z0-9])(ai|llms?|gpt|chatgpt|openai|anthropic|deepseek|agents?|agentic|claude|codex|copilot|cursor|windsurf|antigravity|kiro|mcp|skills?|prompts?|rag|tokens?|inference|models?|gemini|qwen|llama|whisper|ollama|vibe[- ]?cod\w*|coding assistant)(?![a-z0-9])|\u6A21\u578B|\u667A\u80FD\u4F53|\u63D0\u793A\u8BCD|\u7F16\u7A0B'   # Chinese terms escaped: 5.1 reads BOM-less files as ANSI
+    [string] $Topic = '(?i)(?<![a-z0-9])(ai|llms?|gpt|chatgpt|openai|anthropic|deepseek|agents?|agentic|claude|codex|copilot|cursor|windsurf|antigravity|kiro|mcp|skills?|prompts?|rag|tokens?|inference|models?|gemini|qwen|llama|whisper|ollama|vibe[- ]?cod\w*|coding assistant)(?![a-z0-9])|\u6A21\u578B|\u667A\u80FD\u4F53|\u63D0\u793A\u8BCD|\u7F16\u7A0B',   # Chinese terms escaped: 5.1 reads BOM-less files as ANSI
+    [string] $Feedback = (Join-Path $PSScriptRoot '../feedback.jsonl')
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lead-key.ps1')
+. (Join-Path $PSScriptRoot 'feedback-state.ps1')
 if (!$Ledger) { $Ledger = Join-Path (Split-Path $PSScriptRoot -Parent) 'ledger.jsonl' }
 # [IO.File] resolves relative paths against the process directory, not the PowerShell location: make both absolute.
 $Dir = (Resolve-Path -LiteralPath $Dir).Path
@@ -134,9 +139,25 @@ $merged = foreach ($sighting in $sightings) {
 # Rows seen only on the skills.sh install chart drop 4: on 2026-11-29 all 7 such rows in the unseen top 12 were cloud-API
 # promos or */superpowers mirrors (scored 0 by Codex/agy triage) and pushed first-hand posts down. Seen elsewhere too: no penalty.
 $installOnly = 'skills.sh Trending'
+$feedbackState = Read-FeedbackState $Feedback
 foreach ($row in $merged) {
     $score = Get-OriginalScore $row.Title $(if ($row.Project) { $row.Project } else { $row.Url })
     if (@($row.Sources | Where-Object { $_ -ne $installOnly }).Count -eq 0) { $score -= 4 }
+    $adjustment = 0
+    foreach ($source in $row.Sources) {
+        if ($source -and $feedbackState.Sources.ContainsKey($source)) {
+            $adjustment += $feedbackState.Sources[$source].adj
+        }
+    }
+    $adjustment = [math]::Max(-3, [math]::Min(3, $adjustment))
+    foreach ($key in $byKey[$row.Key].Keys) {
+        if ($feedbackState.Keys.ContainsKey($key) -and $feedbackState.Keys[$key].verdict -eq 'unwanted') {
+            $adjustment = -10
+            break
+        }
+    }
+    $score += $adjustment
+    $row | Add-Member -NotePropertyName Feedback -NotePropertyValue $adjustment
     $row | Add-Member -NotePropertyName Score -NotePropertyValue $score -Force
 }
 $rows = @($merged | Sort-Object @{ Expression = 'Known'; Ascending = $true }, @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'TimeUtc'; Descending = $true })

@@ -12,5 +12,7 @@
 | 去哪里找新方法 | [来源笔记](SOURCES.md) |
 | 怎样搜索、试跑和换方法 | [决策方法](METHOD.md)；线索账本 `ledger.jsonl` |
 | 如何接手或改造项目 | [Agent 工作说明](AGENTS.md) |
+| agent 记得的关于我的事 | [用户档案](USER.md) |
+| 我不在时让 agent 做一件事 | 在 [收件箱](inbox.md) 加一行 `- [ ] …`；心跳每 30 分钟取一条（`tools/heartbeat.ps1`） |
 
-在此目录启动任意能读写文件和浏览网页的 agent，让它“按 AGENTS.md 跑一轮”即可接手。日常状态保存在文件里。项目使用本地 Git 保留可以恢复的版本。
+在此目录启动任意能读写文件和浏览网页的 agent，让它“按 AGENTS.md 跑一轮”即可接手。它也是一个 personal agent：注册计划任务（`tools/schedule.ps1 -Install`）后，每天 8 点后自动写日报、处理收件箱，做完弹 Windows 通知。日常状态保存在文件里。项目使用本地 Git 保留可以恢复的版本。

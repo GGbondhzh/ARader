@@ -7,7 +7,7 @@ param([string] $Root)
 $ErrorActionPreference = 'Stop'
 if (!$Root) { $Root = Split-Path $PSScriptRoot -Parent }
 $problems = @()
-$docs = @('AGENTS.md', 'README.md', 'NEXT.md', 'METHOD.md', 'CATALOG.md', 'SOURCES.md', 'DEPENDENCIES.md' |
+$docs = @('AGENTS.md', 'USER.md', 'README.md','NEXT.md', 'METHOD.md', 'CATALOG.md', 'SOURCES.md', 'DEPENDENCIES.md' |
     ForEach-Object { Join-Path $Root $_ } | Where-Object { Test-Path -LiteralPath $_ })
 foreach ($doc in $docs) {
     $name = Split-Path $doc -Leaf
@@ -43,6 +43,15 @@ if (Test-Path -LiteralPath $deps) {
             $problems += "DEPENDENCIES.md:$n program not found $($m.Groups[1].Value)"
         }
     }
+}
+# Start-up files every agent loads: hard caps keep them cheap (Hermes-style). Over a cap, merge or move detail into a
+# file read on demand; do not raise the cap. 2026-11-29: AGENTS.md + 3 skill blurbs cost 6,810 input tokens in a fresh
+# Claude session (46,482 vs 39,672 in an empty folder); Chinese runs about one token per character.
+foreach ($cap in @(@('USER.md', 1500), @('AGENTS.md', 8000))) {
+    $file = Join-Path $Root $cap[0]
+    if (!(Test-Path -LiteralPath $file)) { continue }
+    $len = [IO.File]::ReadAllText($file, [Text.Encoding]::UTF8).Length
+    if ($len -gt $cap[1]) { $problems += "$($cap[0]) has $len characters, cap is $($cap[1]): merge old entries or move detail out" }
 }
 if ($problems) { $problems; exit 1 }
 'docs match the repository'

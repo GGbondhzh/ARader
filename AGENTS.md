@@ -25,9 +25,19 @@
 - **删之前**：先用 Grep 查目录名有没有被脚本或文档引用。拿不准就留着。权限拒绝打开的目录跳过，不改权限。
 - **删除方式**：只删本项目内的文件。已提交的文件用 `git rm`，历史可恢复。被忽略的文件直接删除，在当日记录列出路径、大小和重建方法（例如 `uv sync` 或重新下载的命令）。
 
+## Personal agent
+
+2026-11-29 用户让本项目改造成 personal agent：除了上面两种指令，agent 还要记得用户、自己按时做事、做完告诉用户。设计依据见 [调研与实测](experiments/personal-agent/RESULT.md)。
+
+- **记得用户**：[USER.md](USER.md) 是三家共用的用户档案。用户在聊天里说出长期偏好时写进去，只记原话不记推断，每条带日期，写满先合并。用户评价日报条目（有用、不要）时用 `./tools/feedback.ps1 -Url <链接> -Verdict useful` 或 `-Verdict unwanted` 记下，`merge-leads.ps1` 会按来源加减分。
+- **按时做事**：`./tools/heartbeat.ps1` 由 `./tools/schedule.ps1 -Install` 注册的计划任务每 30 分钟跑一次。它先用脚本判断有没有事（当天日报没写、[收件箱](inbox.md) 有未勾的条目），没事就退出、不花额度；有事挑额度最多的 agent 去做，每步落盘，失败下次接着做，并封顶次数。`-Plan` 只看不做。
+- **无人值守规则**：被心跳叫醒的 agent 用 `tools/prompts/unattended.md`：只读网页、只写本项目文件，不提交（心跳只提交本次改动的路径）、不推送、不装、不付、不发消息、不改设置、不删文件、不用 GPU；需要用户的步骤写进 NEXT 的「待用户决定」后跳过。
+- **告诉用户**：做完或卡住时 `./tools/notify.ps1` 弹 Windows 通知（夜里 23 点到 7 点不弹）。
+- **启动预算**：AGENTS.md 不超过 8000 字符，USER.md 不超过 1500 字符，`check-docs.ps1` 检查；超了把细则移到按需读的文件。
+
 ## 每日运行
 
-1. 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/start.ps1`。它检查 PATH 上第一个 `pwsh` 能否启动且版本 ≥7（可能是 agent 私有运行时；要验证公共版本，先把 `AAA_PWSH` 指向公共安装的 pwsh.exe，见 [依赖登记](DEPENDENCIES.md)），并把 `.agents/skills` 里的技能链接给 Claude；报错先处理。之后用 `pwsh` 运行本项目脚本。接着运行 `./tools/knowledge.ps1` 看已知、待看、来源权重和本机条件，读 [决策方法](METHOD.md)，再打开 [交接队列](NEXT.md)、[能力与推荐](CATALOG.md) 和最新的 [运行记录](runs/)。按悉尼日期命名当日记录；重跑先读已有内容，接着未完成的步骤做。先检查 Git 工作区，保留同时发生的修改。
+1. 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/start.ps1`。它检查 PATH 上第一个 `pwsh` 能否启动且版本 ≥7（可能是 agent 私有运行时；要验证公共版本，先把 `AAA_PWSH` 指向公共安装的 pwsh.exe，见 [依赖登记](DEPENDENCIES.md)），并把 `.agents/skills` 里的技能链接给 Claude；报错先处理。之后用 `pwsh` 运行本项目脚本。读 [USER.md](USER.md)。接着运行 `./tools/knowledge.ps1` 看已知、待看、来源权重和本机条件，读 [决策方法](METHOD.md)，再打开 [交接队列](NEXT.md)、[能力与推荐](CATALOG.md) 和最新的 [运行记录](runs/)。按悉尼日期命名当日记录；重跑先读已有内容，接着未完成的步骤做。先检查 Git 工作区，保留同时发生的修改。
    如果沙箱能找到公共 `pwsh` 却无法启动，记录原始错误。简报、记账和公开源采样可先用系统 Windows PowerShell 5.1 继续。采样接口也连不上时，保留上次成功的时间断点。
 2. 执行 `./tools/inventory.ps1` 得到实际技能路径。用 `./tools/inventory.ps1 -Query 关键词,英文同义词` 按名称和描述搜索，任一词命中即列出；`ExpectedFor` 按位置推断哪个 agent 能用，内置技能不在磁盘上，再对照当前会话的可用技能和项目中已有的脚本、提示词。插件缓存表示磁盘上有副本；核对会话是否能调用它。
 3. 每天先发现新方向，再围绕线索深入。用 PowerShell 7 执行 `./tools/discover.ps1 -Since <NEXT 里的截止> -Interest … -HNStories -Reddit -YouTube -GitHubTrending -SkillsTrending -Trendshift -OutDir runs/<日>`，再用 `./tools/merge-leads.ps1 -Dir runs/<日>` 得到去重的候选表（`merged.json`：账本未见过的在前，组内按 Score、再按时间），日报和深入调查优先从它的前 12 条取材，不要自己按 Score 重排；用 `-Interest` 传当前关注的词，按 [决策方法](METHOD.md) 留出不筛的名额。依据见 [排序盲评](experiments/rank-signal/RESULT.md)。每天实际打开至少两种平台；根据作者、引用和新发布的作品自行扩展搜索。轮换低热度首发、作者主页、社区、发布日志和研究基准，重点看新增能力、可复现条件及相对旧方法的变化。具体搜索词由 agent 随线索生成。遇到有价值的新渠道就更新 [来源笔记](SOURCES.md)，也可直接替换采样脚本。

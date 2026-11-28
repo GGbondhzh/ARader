@@ -63,3 +63,6 @@ experiments/douyin-hotlist/*/node_modules/
 experiments/douyin-hotlist/*/agent-*.log
 experiments/security-audit/run-*/
 tools/douyin/node_modules/
+
+# Personal-agent runtime state (tools/heartbeat.ps1): per-day step checkpoints, tick log, lock, woken-agent logs
+.agent/

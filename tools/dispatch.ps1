@@ -25,7 +25,12 @@ param(
     [switch] $NoQuotaGuard,
     # -Web: codex gets live web search plus network inside its workspace-write sandbox (reading pages, GitHub API).
     # agy and claude already reach the web with their own fetch tools; the switch is a no-op for them.
-    [switch] $Web
+    [switch] $Web,
+    # -Unattended (tools/heartbeat.ps1, nobody at the keyboard): claude runs with --permission-mode dontAsk, so any tool
+    # outside -ClaudeTools is refused at once instead of waiting on a prompt nobody answers. This only narrows what the
+    # child may do; it never changes the agent's own settings. codex already runs non-interactively in its write sandbox
+    # and agy in --sandbox, so the switch does not change them.
+    [switch] $Unattended
 )
 $ErrorActionPreference = 'Stop'
 $ladder = 'low', 'medium', 'high', 'xhigh'
@@ -79,7 +84,8 @@ function Invoke-Agent([string] $level, [string] $text) {
                 $text | & $exe @pre exec -m gpt-6.2-sol -c "model_reasoning_effort=`"$level`"" @net -s workspace-write --skip-git-repo-check -C $Dir - 2>&1 | Out-String
             }
             'claude' {
-                $text | & "$HOME\.local\bin\claude.exe" -p --model claude-opus-5-5 --effort $level --output-format json --permission-mode acceptEdits --allowedTools $ClaudeTools 2>&1 | Out-String
+                $mode = if ($Unattended) { 'dontAsk' } else { 'acceptEdits' }
+                $text | & "$HOME\.local\bin\claude.exe" -p --model claude-opus-5-5 --effort $level --output-format json --permission-mode $mode --allowedTools $ClaudeTools 2>&1 | Out-String
             }
             'agy' {
                 & agy -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
