@@ -8,6 +8,13 @@ function Reset-Copy {
     $null = New-Item -ItemType Directory $root
     Copy-Item (Join-Path $repo '*.md'), (Join-Path $repo '*.jsonl') $root
     foreach ($d in 'tools', 'runs', 'reports') { Copy-Item (Join-Path $repo $d) $root -Recurse }
+    # Docs link into experiments/ and .agents/: copy their tracked Markdown too (whole folders hold GBs of venvs).
+    # Without this the 'current docs are clean' check failed on every run since docs first linked experiments/.
+    foreach ($f in @(git -C $repo ls-files -- 'experiments/*.md' '.agents/*.md')) {
+        $dest = Join-Path $root $f
+        $null = New-Item -ItemType Directory -Force (Split-Path $dest)
+        Copy-Item -LiteralPath (Join-Path $repo $f) $dest
+    }
 }
 function Run { $out = & (Join-Path $PSScriptRoot 'check-docs.ps1') -Root $root; $out -join "`n" }
 function Edit($File, $Old, $New) {

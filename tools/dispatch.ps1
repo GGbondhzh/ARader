@@ -26,8 +26,8 @@ param(
     # -Web: codex gets live web search plus network inside its workspace-write sandbox (reading pages, GitHub API).
     # agy and claude already reach the web with their own fetch tools; the switch is a no-op for them.
     [switch] $Web,
-    # -Unattended (tools/heartbeat.ps1, nobody at the keyboard): claude runs with --permission-mode dontAsk, so any tool
-    # outside -ClaudeTools is refused at once instead of waiting on a prompt nobody answers. This only narrows what the
+    # -Unattended (tools/heartbeat.ps1, nobody at the keyboard): claude runs with --permission-mode dontAsk and
+    # --tools -ClaudeTools, so it has no other tool and nothing waits on a prompt nobody answers. This only narrows what the
     # child may do; it never changes the agent's own settings. codex already runs non-interactively in its write sandbox
     # and agy in --sandbox, so the switch does not change them.
     [switch] $Unattended
@@ -84,8 +84,10 @@ function Invoke-Agent([string] $level, [string] $text) {
                 $text | & $exe @pre exec -m gpt-6.2-sol -c "model_reasoning_effort=`"$level`"" @net -s workspace-write --skip-git-repo-check -C $Dir - 2>&1 | Out-String
             }
             'claude' {
-                $mode = if ($Unattended) { 'dontAsk' } else { 'acceptEdits' }
-                $text | & "$HOME\.local\bin\claude.exe" -p --model claude-opus-5-5 --effort $level --output-format json --permission-mode $mode --allowedTools $ClaudeTools 2>&1 | Out-String
+                # --allowedTools only pre-approves; other tools stay visible. Unattended also passes --tools, so the
+                # session has nothing else: on 2026-11-29 a dontAsk run without it still ran a read-only `git status`.
+                $extra = if ($Unattended) { @('--permission-mode', 'dontAsk', '--tools', $ClaudeTools) } else { @('--permission-mode', 'acceptEdits') }
+                $text | & "$HOME\.local\bin\claude.exe" -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $ClaudeTools 2>&1 | Out-String
             }
             'agy' {
                 & agy -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
