@@ -118,7 +118,9 @@ while ($true) {
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $out = Invoke-Agent $level $text
     $sw.Stop()
-    $out | Set-Content (Join-Path $Dir "agent-$attempt-$level.log")
+    # Next to the -Log file and named per agent: with -Dir . the logs no longer land in the repo root, and two agents
+    # dispatched into one folder no longer overwrite each other's agent-1-low.log (both happened 2026-11-29).
+    $out | Set-Content (Join-Path (Split-Path -Parent $Log) "agent-$Agent-$attempt-$level.log")
     $pass = $null; $checkOut = ''
     if ($Check) {
         $now = Get-CheckGuard
