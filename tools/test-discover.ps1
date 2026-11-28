@@ -36,6 +36,14 @@ function Get-FixtureReply([uri] $Address, [string] $CommandName) {
             Content = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
         }
     }
+    if ($Address.Host -eq 'www.skills.sh') {
+        if ($CommandName -ne 'Invoke-WebRequest' -or $Address.AbsolutePath -ne '/trending') { throw "Unexpected skills.sh request: $Address" }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($skillsTrendingHtml)
+        return [pscustomobject]@{
+            RawContentStream = [IO.MemoryStream]::new($bytes)
+            Content = [Text.Encoding]::GetEncoding(28591).GetString($bytes)
+        }
+    }
     $payload = switch ($Address.Host) {
         'hn.algolia.com' {
             if ($Address.AbsolutePath -eq '/api/v1/search') {
@@ -327,4 +335,56 @@ Check 'GitHub Trending ranks and deduplicates by stars per day across periods' {
     $rows = @(& $Collector @trendingArgs -GitHubTrendingSince '' -WarningVariable emptyWarnings | Where-Object Source -eq 'GitHub Trending')
     $rows.Count -eq 0 -and [bool]($emptyWarnings -match 'GitHubTrendingSince is empty')
 }
-if ($failures) { throw "$failures of 15 checks failed" }
+Check 'skills.sh Trending parses initialSkills, deduplicates by source, keeps order, and stays in the window' {
+    $skillsPayload = @(
+        @{ source = 'heygen-com/hyperframes'; skillId = 'hyperframes'; name = 'hyperframes'; installs = 5000 }
+        @{ source = 'heygen-com/hyperframes'; skillId = 'hyperframes-cli'; name = 'hyperframes-cli'; installs = 3000 }
+        @{ source = 'docs.example.com'; skillId = 'web-skill'; name = 'web-skill [beta]'; installs = 2500 }
+        @{ source = 'heygen-com/hyperframes'; skillId = 'hyperframes-render'; name = 'hyperframes-render'; installs = 1200 }
+        @{ source = 'vercel-labs/skills'; skillId = 'find-skills'; name = 'find-skills'; installs = 900 }
+    )
+    $escaped = ((ConvertTo-Json -InputObject $skillsPayload -Compress) -replace '\\', '\\' -replace '"', '\"')
+    $skillsTrendingHtml = '<html><body><script>self.__next_f.push([1,"0:{\"initialSkills\":' + $escaped + '}"])</script></body></html>'
+    $skillsArgs = @{ Since = $since.AddMilliseconds(150); Until = $since.AddMilliseconds(250); SkillsTrending = $true; Limit = 10; WarningAction = 'SilentlyContinue' }
+    $rows = @(& $Collector @skillsArgs -WarningVariable sw | Where-Object Source -eq 'skills.sh Trending')
+    if ($rows.Count -ne 3) { throw "Expected 3 deduplicated skills, got $($rows.Count) (warnings: $($sw -join '; '))" }
+    $wantTitles = @(
+        'hyperframes (heygen-com/hyperframes) [5000 installs 24h, +2 more]'
+        'web-skill (docs.example.com) [2500 installs 24h]'
+        'find-skills (vercel-labs/skills) [900 installs 24h]'
+    )
+    if (($rows.Title -join '|') -cne ($wantTitles -join '|')) { throw "Unexpected titles: $($rows.Title -join ' | ')" }
+    if ($rows[0].Url -cne 'https://www.skills.sh/heygen-com/hyperframes/hyperframes' -or
+        $rows[1].Url -cne 'https://www.skills.sh/docs.example.com/web-skill' -or
+        $rows[2].Url -cne 'https://www.skills.sh/vercel-labs/skills/find-skills') {
+        throw 'Unexpected skills.sh URLs'
+    }
+    if ($rows[0].Project -cne 'https://github.com/heygen-com/hyperframes' -or
+        $rows[1].Project -or
+        $rows[2].Project -cne 'https://github.com/vercel-labs/skills') {
+        throw 'Unexpected Project values'
+    }
+    foreach ($row in $rows) {
+        $time = [DateTimeOffset]::Parse($row.TimeUtc)
+        if ($time -lt $skillsArgs.Since -or $time -ge $skillsArgs.Until) { throw "skills.sh timestamp outside window: $time" }
+    }
+    $skillsTrendingHtml = '<html><body>no payload here</body></html>'
+    $badRows = @(& $Collector @skillsArgs -WarningVariable skillsWarnings | Where-Object Source -eq 'skills.sh Trending')
+    $badRows.Count -eq 0 -and [bool]($skillsWarnings -match 'skills\.sh Trending unavailable')
+}
+Check 'skills.sh Trending survives escaped quotes, backslashes, brackets and unicode in names, and rejects rows without ids' {
+    # 2026-11-29 review: the fixture above never exercised escapes; a mis-ended scan would drop the rows after the tricky one.
+    $cjk = [string][char]0x4E2D
+    $skillsPayload = @(
+        @{ source = 'a/tricky'; skillId = 'tricky'; name = ('] he said "hi" \ [x] ' + $cjk); installs = 50 }
+        @{ source = 'b/after'; skillId = 'after'; name = 'after'; installs = 40 }
+    )
+    $escaped = ((ConvertTo-Json -InputObject $skillsPayload -Compress) -replace '\\', '\\' -replace '"', '\"')
+    $skillsTrendingHtml = '<html><body><script>self.__next_f.push([1,"0:{\"initialSkills\":' + $escaped + ',\"other\":\"]\"}"])</script></body></html>'
+    $skillsArgs = @{ Since = $since.AddMilliseconds(150); Until = $since.AddMilliseconds(250); SkillsTrending = $true; Limit = 10; WarningAction = 'SilentlyContinue' }
+    $rows = @(& $Collector @skillsArgs -WarningVariable sw | Where-Object Source -eq 'skills.sh Trending')
+    if (($rows.Title -join '|') -cne 'tricky (a/tricky) [50 installs 24h]|after (b/after) [40 installs 24h]') { throw "Escapes broke the scan: $($rows.Title -join ' | ') $($sw -join '; ')" }
+    $skillsTrendingHtml = '<html><body><script>self.__next_f.push([1,"0:{\"initialSkills\":[{\"id\":\"x\"}]}"])</script></body></html>'
+    $none = @(& $Collector @skillsArgs -WarningVariable noIdWarnings | Where-Object Source -eq 'skills.sh Trending')
+    $none.Count -eq 0 -and [bool]($noIdWarnings -match 'no rows with source and skillId')
+}if ($failures) { throw "$failures of 17 checks failed" }

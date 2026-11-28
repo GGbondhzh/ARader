@@ -7,6 +7,7 @@
 # cut to the window. All YouTube slots are query-matched; the unfiltered share comes from the other sources.
 # Costs about 2-3 s per returned video (2026-11-27: 6 videos in 15 s).
 # -GitHubTrending adds GitHub's trend snapshots (monthly covered 10/19 repos in the 2026-11-29 check); sample daily to build history.
+# -SkillsTrending adds skills.sh 24h trending skills (covered 10/10 top skills in the 2026-11-29 check); sample once daily.
 [CmdletBinding()]
 param(
     [DateTimeOffset] $Until = [DateTimeOffset]::UtcNow,
@@ -32,7 +33,8 @@ param(
     # Maximum Algolia pages to fetch per ordinary HN keyword.
     [ValidateRange(1, 2147483647)] [int] $HNPageBudget = 5,
     [switch] $GitHubTrending,
-    [string[]] $GitHubTrendingSince = @('daily','weekly','monthly')
+    [string[]] $GitHubTrendingSince = @('daily','weekly','monthly'),
+    [switch] $SkillsTrending
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,10 +70,53 @@ function ConvertFrom-TrendingHtml([string] $Html) {
     }
 }
 
+function ConvertFrom-SkillsTrendingHtml([string] $Html) {
+    $marker = '\"initialSkills\":['
+    $idx = $Html.IndexOf($marker, [StringComparison]::Ordinal)
+    if ($idx -lt 0) { throw 'initialSkills not found in HTML' }
+    $startIdx = $idx + $marker.Length - 1
+    $depth = 0
+    $inString = $false
+    $endIdx = -1
+    for ($i = $startIdx; $i -lt $Html.Length; $i++) {
+        $ch = $Html[$i]
+        if (!$inString) {
+            if ($ch -eq '[') { $depth++ }
+            elseif ($ch -eq ']') {
+                $depth--
+                if ($depth -eq 0) { $endIdx = $i; break }
+            } elseif ($ch -eq '\' -and ($i + 1) -lt $Html.Length -and $Html[$i + 1] -eq '"') {
+                $inString = $true
+                $i++
+            }
+        } else {
+            if ($ch -eq '\' -and ($i + 1) -lt $Html.Length) {
+                $next = $Html[$i + 1]
+                if ($next -eq '\' -and ($i + 3) -lt $Html.Length -and $Html[$i + 2] -eq '\' -and ($Html[$i + 3] -eq '"' -or $Html[$i + 3] -eq '\')) {
+                    $i += 3
+                } elseif ($next -eq '"') {
+                    $inString = $false
+                    $i++
+                } else {
+                    $i++
+                }
+            } elseif ($ch -eq '"') {
+                break
+            }
+        }
+    }
+    if ($endIdx -lt 0) { throw 'initialSkills array not terminated' }
+    $raw = $Html.Substring($startIdx, $endIdx - $startIdx + 1)
+    $json = (ConvertFrom-Json -InputObject ('{"v":"' + $raw + '"}')).v
+    $skills = @(foreach ($item in (ConvertFrom-Json -InputObject $json)) { $item })
+    if (!$skills.Count) { throw 'No skills parsed from initialSkills' }
+    $skills
+}
+
 function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project) {
     if ($Time -ge $start -and $Time -lt $end -and $Title -and $Url) {
         $format = 'yyyy-MM-ddTHH:mm:ssZ'
-        if ($Source -eq 'GitHub Trending' -and [DateTimeOffset]::FromUnixTimeSeconds($Time.ToUnixTimeSeconds()) -lt $start) {
+        if (($Source -eq 'GitHub Trending' -or $Source -eq 'skills.sh Trending') -and [DateTimeOffset]::FromUnixTimeSeconds($Time.ToUnixTimeSeconds()) -lt $start) {
             $format = 'yyyy-MM-ddTHH:mm:ss.fffffffZ'
         }
         [pscustomobject]@{
@@ -99,6 +144,7 @@ if ($HNStories) { $sources += 'HN' }
 if ($Reddit) { $sources += 'Reddit' }
 if ($YouTube) { $sources += 'YouTube' }
 if ($GitHubTrending) { $sources += 'GitHub Trending' }
+if ($SkillsTrending) { $sources += 'skills.sh Trending' }
 foreach ($source in $sources) {
     $partOk = 0; $partFail = 0   # sub-requests (HF days, HN pages, Reddit pages): one failing keeps the rest
     try {
@@ -220,6 +266,38 @@ foreach ($source in $sources) {
                     New-Lead $source $row.Time "$title [+$($row.Stars) stars $($row.Period)]" $url $url
                 }
             }
+            'skills.sh Trending' {
+                $response = Invoke-WebRequest -Uri 'https://www.skills.sh/trending' -TimeoutSec 15 -UseBasicParsing
+                $time = [DateTimeOffset]::UtcNow
+                if ($time -ge $end) { $time = $end.AddTicks(-1) }
+                if ($time -lt $start) { $time = $start }
+                $reader = [IO.StreamReader]::new($response.RawContentStream, [Text.Encoding]::UTF8)
+                try { $skills = @(ConvertFrom-SkillsTrendingHtml $reader.ReadToEnd()) }
+                finally { $reader.Dispose() }
+                $bySource = [ordered]@{}
+                foreach ($skill in $skills) {
+                    if (!$skill.source -or !$skill.skillId) { continue }
+                    $src = [string]$skill.source
+                    if (!$bySource.Contains($src)) {
+                        $bySource[$src] = [pscustomobject]@{
+                            Source = $src
+                            SkillId = [string]$skill.skillId
+                            Installs = [long]$skill.installs
+                            Count = 1
+                        }
+                    } else {
+                        $bySource[$src].Count++
+                    }
+                }
+                if (!$bySource.Count) { throw 'initialSkills had no rows with source and skillId' }
+                foreach ($entry in $bySource.Values) {
+                    $more = if ($entry.Count -gt 1) { ", +$($entry.Count - 1) more" } else { '' }
+                    $title = "$($entry.SkillId) ($($entry.Source)) [$($entry.Installs) installs 24h$more]"
+                    $url = "https://www.skills.sh/$($entry.Source)/$($entry.SkillId)"
+                    $project = if ($entry.Source -match '^[a-z0-9-]+/[a-z0-9_.-]+$') { "https://github.com/$($entry.Source)" } else { $null }
+                    New-Lead $source $time $title $url $project
+                }
+            }
             'YouTube' {
                 if (!(Get-Command yt-dlp -ErrorAction SilentlyContinue)) { throw 'yt-dlp not on PATH; see DEPENDENCIES.md' }
                 # Windows PowerShell 5.1 turns redirected native stderr (yt-dlp warnings) into errors; Stop would abort.
@@ -254,7 +332,7 @@ foreach ($source in $sources) {
         }
         if ($partFail -and !$partOk) { throw "all $partFail requests failed" }
         $picked = @(if ($leads) {
-            $sorted = if ($source -eq 'GitHub Trending') { @($leads) }
+            $sorted = if ($source -eq 'GitHub Trending' -or $source -eq 'skills.sh Trending') { @($leads) }
                 else { @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime)) }
             if ($terms) {
                 $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($take * 2 / 3)))
