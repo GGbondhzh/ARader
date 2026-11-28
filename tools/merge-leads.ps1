@@ -131,8 +131,13 @@ $merged = foreach ($sighting in $sightings) {
     }
     if ($isNew) { $row }
 }
+# Rows seen only on the skills.sh install chart drop 4: on 2026-11-29 all 7 such rows in the unseen top 12 were cloud-API
+# promos or */superpowers mirrors (scored 0 by Codex/agy triage) and pushed first-hand posts down. Seen elsewhere too: no penalty.
+$installOnly = 'skills.sh Trending'
 foreach ($row in $merged) {
-    $row | Add-Member -NotePropertyName Score -NotePropertyValue (Get-OriginalScore $row.Title $(if ($row.Project) { $row.Project } else { $row.Url })) -Force
+    $score = Get-OriginalScore $row.Title $(if ($row.Project) { $row.Project } else { $row.Url })
+    if (@($row.Sources | Where-Object { $_ -ne $installOnly }).Count -eq 0) { $score -= 4 }
+    $row | Add-Member -NotePropertyName Score -NotePropertyValue $score -Force
 }
 $rows = @($merged | Sort-Object @{ Expression = 'Known'; Ascending = $true }, @{ Expression = 'Score'; Descending = $true }, @{ Expression = 'TimeUtc'; Descending = $true })
 $out = [ordered]@{ mergedUtc = [DateTimeOffset]::UtcNow.ToString('o'); shards = @($meta); leads = $rows }

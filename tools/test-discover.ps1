@@ -434,4 +434,23 @@ Check 'Trendshift reads homepage JSON-LD, preserves rank order and window, and w
     }
     $true
 }
-if ($failures) { throw "$failures of 18 checks failed" }
+Check 'merge-leads ranks rows seen only on skills.sh below others, but not when another source also saw the repo' {
+    # 2026-11-29: all 7 skills.sh-only rows in the unseen top 12 were promos or mirrors; they now drop 4.
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("merge-skills-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $dir | Out-Null
+    try {
+        $t = '2026-11-28T10:00:00Z'
+        $shard = { param($name, $leads) [IO.File]::WriteAllText((Join-Path $dir "discover-$name.json"), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ source = $name; since = $t; until = $t; leads = @($leads) })), [Text.UTF8Encoding]::new($false)) }
+        & $shard 'skills-sh-trending' @(
+            [pscustomobject]@{ Source = 'skills.sh Trending'; TimeUtc = $t; Title = 'promo-skill (spam/superpowers) [9000 installs 24h]'; Url = 'https://www.skills.sh/spam/superpowers/promo-skill'; Project = 'https://github.com/spam/superpowers' }
+            [pscustomobject]@{ Source = 'skills.sh Trending'; TimeUtc = $t; Title = 'real-skill (good/tool) [500 installs 24h]'; Url = 'https://www.skills.sh/good/tool/real-skill'; Project = 'https://github.com/good/tool' })
+        & $shard 'github-trending' @([pscustomobject]@{ Source = 'GitHub Trending'; TimeUtc = $t; Title = 'good/tool: an AI agent tool [+50 stars today]'; Url = 'https://github.com/good/tool'; Project = 'https://github.com/good/tool' })
+        & $shard 'show-hn' @([pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Show HN: My agent skill'; Url = 'https://news.ycombinator.com/item?id=1'; Project = $null })   # discussion only: scores below the promo without the penalty
+        $ledger = Join-Path $dir 'ledger.jsonl'; Set-Content $ledger '' -Encoding ascii
+        $rows = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger)
+        $order = @($rows | ForEach-Object { $_.Title })
+        $promo = [array]::IndexOf($order, 'promo-skill (spam/superpowers) [9000 installs 24h]'); $hn = [array]::IndexOf($order, 'Show HN: My agent skill')
+        $good = @($rows | ForEach-Object { $_.Sources -contains 'GitHub Trending' }).IndexOf($true)
+        $promo -eq ($order.Count - 1) -and $good -ge 0 -and $hn -ge 0 -and $good -lt $promo -and $hn -lt $promo
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}if ($failures) { throw "$failures of 19 checks failed" }
