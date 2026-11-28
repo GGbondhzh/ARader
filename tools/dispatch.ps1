@@ -5,7 +5,7 @@
 # Kind -> starting effort: judge = low; code = low when -Check is given, else medium; design / debug = medium.
 # -Effort <level> overrides the start. With -Check (a command run in -Dir, exit 0 = pass) a failed attempt is retried
 # one rung higher (low -> medium -> high -> xhigh), up to -MaxEffort, in the same -Dir with the check output appended.
-# Quota guard before every attempt: codex via tools/codex-quota.ps1, agy via `agy -p /quota` (5h < 10 or week < 25
+# Quota guard before every attempt: codex via tools/codex-quota.ps1, agy via `agy -p /usage` (5h < 10 or week < 25
 # -> stop). Claude has no quota CLI: the caller checks its session usage tool first.
 # Every attempt is appended as one JSON line to -Log (default <Dir>/dispatch.jsonl). Keep this file ASCII.
 # Files named in -Check that exist in -Dir before the run are hashed; if the agent changes one, the attempt is
@@ -48,18 +48,24 @@ function Test-Quota {
         return ($LASTEXITCODE -eq 0)
     }
     if ($Agent -eq 'agy') {
-        $rows = & agy -p '/quota' 2>$null | Where-Object { $_ -match '^Gemini Models\t' }
-        if (!$rows) { return $false }
-        # Both windows must be present; one missing row is unreadable, not "enough".
-        if (!($rows -match 'Five Hour') -or !($rows -match 'Weekly')) { return $false }
-        foreach ($r in $rows) {
-            $pct = [int](($r -split "`t")[2] -replace '%', '')
-            if ($r -match 'Five Hour' -and $pct -lt 10) { return $false }
-            if ($r -match 'Weekly' -and $pct -lt 25) { return $false }
-        }
-        return $true
+        $q = Get-AgyUsage
+        # Both windows must be present; one missing window is unreadable, not "enough".
+        if ($null -eq $q -or $null -eq $q.h5 -or $null -eq $q.week) { return $false }
+        return ($q.h5 -ge 0.10 -and $q.week -ge 0.25)
     }
     return $true
+}
+
+# Precise Gemini remaining fractions from `agy -p /usage --output-format json` (the /quota text rounds to whole
+# percents, too coarse to see one run's cost). Used for the guard and to log each agy attempt's cost in points.
+# Never pass --agent to agy here: custom agents are billed at about 3-4x the default rate since 1.5.17
+# (experiments/agy-agent-quota/RESULT.md).
+function Get-AgyUsage {
+    try {
+        $j = (& agy -p '/usage' --output-format json 2>$null | Out-String) | ConvertFrom-Json
+        $b = ($j.command.data.groups | Where-Object name -eq 'Gemini Models').buckets
+        [pscustomobject]@{ week = ($b | Where-Object window -eq 'weekly').remaining_fraction; h5 = ($b | Where-Object window -eq '5h').remaining_fraction }
+    } catch { $null }
 }
 
 function Invoke-Agent([string] $level, [string] $text) {
@@ -115,9 +121,13 @@ while ($true) {
         [pscustomobject]$row
         exit 2
     }
+    $q0 = if ($Agent -eq 'agy') { Get-AgyUsage }
     $sw = [Diagnostics.Stopwatch]::StartNew()
     $out = Invoke-Agent $level $text
     $sw.Stop()
+    # Quota points this attempt cost (agy only; other attempts running at the same time inflate it).
+    $cost = $null
+    if ($q0) { $q1 = Get-AgyUsage; if ($q1) { $cost = [ordered]@{ week_pp = [math]::Round(($q0.week - $q1.week) * 100, 4); h5_pp = [math]::Round(($q0.h5 - $q1.h5) * 100, 4) } } }
     # Next to the -Log file and named per agent: with -Dir . the logs no longer land in the repo root, and two agents
     # dispatched into one folder no longer overwrite each other's agent-1-low.log (both happened 2026-11-29).
     $out | Set-Content (Join-Path (Split-Path -Parent $Log) "agent-$Agent-$attempt-$level.log")
@@ -135,6 +145,7 @@ while ($true) {
         try { $checkOut = (& pwsh -NoProfile -Command $Check 2>&1 | Out-String); $pass = ($LASTEXITCODE -eq 0) } finally { Pop-Location }
     }
     $row = [ordered]@{ agent = $Agent; kind = $Kind; attempt = $attempt; effort = $level; seconds = [math]::Round($sw.Elapsed.TotalSeconds); pass = $pass; status = if ($null -eq $pass) { 'done' } elseif ($pass) { 'pass' } else { 'fail' } }
+    if ($cost) { $row.quota = $cost }
     ($row | ConvertTo-Json -Compress) | Add-Content $Log
     [pscustomobject]$row
     if ($null -eq $pass -or $pass) { exit 0 }
