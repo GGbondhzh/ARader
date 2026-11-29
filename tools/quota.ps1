@@ -1,40 +1,102 @@
 # Remaining plan quota for every local agent CLI, in one table. Reads limits only; spends no quota, starts no turn.
 #   ./tools/quota.ps1                      table: agent, window, remaining %, usable
 #   ./tools/quota.ps1 -Json                same rows as JSON (for scripts)
+#   ./tools/quota.ps1 -Agent claude -Json  query only one agent (used by tools/dispatch.ps1)
 # "usable" = 5h remaining >= -Min5h and week remaining >= -MinWeek (defaults 10 / 25, the free-experiment lines in
 # METHOD.md). An agent whose quota cannot be read is not usable. Keep this file ASCII (Windows PowerShell 5.1 and 7).
 [CmdletBinding()]
-param([int] $Min5h = 10, [int] $MinWeek = 25, [switch] $Json)
+param(
+    [int] $Min5h = 10,
+    [int] $MinWeek = 25,
+    [ValidateSet('', 'claude', 'codex', 'agy')] [string] $Agent = '',
+    [switch] $Json,
+    [string] $ClaudeFixture = '',
+    [string] $AgyUsageFixture = ''
+)
 $ErrorActionPreference = 'Stop'
 $rows = New-Object System.Collections.Generic.List[object]
-function Add-Row($agent, $window, $remaining) { $rows.Add([pscustomobject]@{ agent = $agent; window = $window; remaining = $remaining }) }
+function Add-Row($agentName, $window, $remaining) { $rows.Add([pscustomobject]@{ agent = $agentName; window = $window; remaining = $remaining }) }
+
+function ConvertFrom-LastJson([string] $Raw) {
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
+    try { return ($Raw.Trim() | ConvertFrom-Json -ErrorAction Stop) } catch { }
+    $lines = @($Raw -split "`r?`n")
+    for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+        $line = $lines[$i].Trim()
+        if (!$line.StartsWith('{')) { continue }
+        try { return ($line | ConvertFrom-Json -ErrorAction Stop) } catch { }
+    }
+    return $null
+}
+
+function Read-ProcessStdout([string] $FilePath, [string] $Arguments) {
+    # Close stdin immediately so claude -p /usage does not wait 3s and print a stdin warning; works identically on 5.1 and 7.
+    $info = New-Object Diagnostics.ProcessStartInfo $FilePath, $Arguments
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.UseShellExecute = $false
+    $info.StandardOutputEncoding = [Text.Encoding]::UTF8
+    $p = [Diagnostics.Process]::Start($info)
+    try {
+        $p.StandardInput.Close()
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
+        if (!$p.WaitForExit(30000)) { try { $p.Kill() } catch { }; return '' }
+        $outTask.Wait(5000) | Out-Null
+        $errTask.Wait(1000) | Out-Null
+        if ($p.ExitCode -ne 0) { return '' }
+        return [string] $outTask.Result
+    } finally { $p.Dispose() }
+}
 
 # Claude: headless /usage prints "Current session: N% used" and "Current week (all models): N% used".
-try {
-    $exe = Join-Path $HOME '.local\bin\claude.exe'
-    $j = (& $exe -p '/usage' --output-format json 2>$null | Out-String) | ConvertFrom-Json   # argument, not stdin: 5.1 pipes a BOM
-    if ($j.result -match 'Current session:\s*(\d+)% used') { Add-Row 'claude' '5h' (100 - [int]$Matches[1]) } else { Add-Row 'claude' '5h' $null }
-    if ($j.result -match 'Current week \(all models\):\s*(\d+)% used') { Add-Row 'claude' 'week' (100 - [int]$Matches[1]) } else { Add-Row 'claude' 'week' $null }
-} catch { Add-Row 'claude' '5h' $null; Add-Row 'claude' 'week' $null }
+if (!$Agent -or $Agent -eq 'claude') {
+    try {
+        $raw = if ($ClaudeFixture) { $ClaudeFixture } else {
+            $exe = Join-Path $HOME '.local\bin\claude.exe'
+            Read-ProcessStdout $exe '-p /usage --output-format json'
+        }
+        $j = ConvertFrom-LastJson $raw
+        $badJson = ($null -eq $j) -or ($j.PSObject.Properties['is_error'] -and $j.is_error -eq $true)
+        if (!$badJson -and $j.result -match 'Current session:\s*(\d+)% used') { Add-Row 'claude' '5h' (100 - [int]$Matches[1]) } else { Add-Row 'claude' '5h' $null }
+        if (!$badJson -and $j.result -match 'Current week \(all models\):\s*(\d+)% used') { Add-Row 'claude' 'week' (100 - [int]$Matches[1]) } else { Add-Row 'claude' 'week' $null }
+    } catch { Add-Row 'claude' '5h' $null; Add-Row 'claude' 'week' $null }
+}
 
 # Codex: tools/codex-quota.ps1 prints "5h <remaining> ..." and "week <remaining> ...".
-try {
-    $t = & (Join-Path $PSScriptRoot 'codex-quota.ps1') | Out-String   # in-process: the Codex sandbox cannot start MSIX pwsh
-    foreach ($w in '5h', 'week') { if ($t -match "(?m)^$w\s+(\d+)") { Add-Row 'codex' $w ([int]$Matches[1]) } else { Add-Row 'codex' $w $null } }
-} catch { Add-Row 'codex' '5h' $null; Add-Row 'codex' 'week' $null }
+if (!$Agent -or $Agent -eq 'codex') {
+    try {
+        $t = & (Join-Path $PSScriptRoot 'codex-quota.ps1') | Out-String   # in-process: the Codex sandbox cannot start MSIX pwsh
+        foreach ($w in '5h', 'week') { if ($t -match "(?m)^$w\s+(\d+)") { Add-Row 'codex' $w ([int]$Matches[1]) } else { Add-Row 'codex' $w $null } }
+    } catch { Add-Row 'codex' '5h' $null; Add-Row 'codex' 'week' $null }
+}
 
-# Antigravity (agy): "/quota" prints tab-separated "Gemini Models<TAB>Five Hour Limit Remaining<TAB>N%<TAB>reset".
-try {
-    $q = & agy -p '/quota' 2>$null
-    $five = $q | Where-Object { $_ -match '^Gemini Models\tFive Hour' } | Select-Object -First 1
-    $week = $q | Where-Object { $_ -match '^Gemini Models\tWeekly' } | Select-Object -First 1
-    Add-Row 'agy' '5h' $(if ($five -match '\t(\d+)%') { [int]$Matches[1] } else { $null })
-    Add-Row 'agy' 'week' $(if ($week -match '\t(\d+)%') { [int]$Matches[1] } else { $null })
-} catch { Add-Row 'agy' '5h' $null; Add-Row 'agy' 'week' $null }
+# Antigravity (agy): use exact fractions from "/usage --output-format json" (decimal Floor so 0.29*100 stays 29 and
+# 0.096 floors to 9, matching dispatch.ps1's exact >= 0.10 / >= 0.25 guard). Do not fall back to rounded /quota text.
+if (!$Agent -or $Agent -eq 'agy') {
+    try {
+        $raw = if ($AgyUsageFixture) { $AgyUsageFixture } else {
+            $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+            try { $global:LASTEXITCODE = 0; $txt = (& agy -p '/usage' --output-format json 2>$null | Out-String); if ($LASTEXITCODE -ne 0) { '' } else { $txt } } finally { $ErrorActionPreference = $prevEap }
+        }
+        $j = ConvertFrom-LastJson $raw
+        $badAgy = ($null -eq $j) -or ($j.PSObject.Properties['status'] -and $j.status -is [string] -and $j.status -ne 'SUCCESS')
+        $b = if (!$badAgy) { ($j.command.data.groups | Where-Object name -eq 'Gemini Models').buckets } else { $null }
+        $h5Frac = ($b | Where-Object window -eq '5h' | Select-Object -First 1).remaining_fraction
+        $wkFrac = ($b | Where-Object window -eq 'weekly' | Select-Object -First 1).remaining_fraction
+        $inv = [cultureinfo]::InvariantCulture
+        Add-Row 'agy' '5h' $(if ($null -ne $h5Frac) { [int][decimal]::Floor([decimal]::Parse(([string]$h5Frac), $inv) * 100) } else { $null })
+        Add-Row 'agy' 'week' $(if ($null -ne $wkFrac) { [int][decimal]::Floor([decimal]::Parse(([string]$wkFrac), $inv) * 100) } else { $null })
+    } catch { Add-Row 'agy' '5h' $null; Add-Row 'agy' 'week' $null }
+}
 
-$out = foreach ($g in ($rows | Group-Object agent)) {
+$out = @(foreach ($g in ($rows | Group-Object agent)) {
     $h = ($g.Group | Where-Object window -eq '5h').remaining
     $w = ($g.Group | Where-Object window -eq 'week').remaining
     [pscustomobject]@{ agent = $g.Name; '5h' = $h; week = $w; usable = ($null -ne $h -and $null -ne $w -and $h -ge $Min5h -and $w -ge $MinWeek) }
-}
-if ($Json) { $out | ConvertTo-Json -Compress } else { $out | Format-Table -AutoSize }
+})
+if ($Json) {
+    if ($Agent -and $out.Count -eq 1) { $out[0] | ConvertTo-Json -Compress }
+    else { $out | ConvertTo-Json -Compress }
+} else { $out | Format-Table -AutoSize }

@@ -94,6 +94,35 @@ try {
     $c6 = Run-Dispatch 'tamperfail' $l6 'check.ps1'
     $r6 = (Get-Content -Raw $l6) | ConvertFrom-Json
     Check 'check-tampered still wins (exit 3) even when CLI exits non-zero' ($c6 -eq 3 -and $r6.status -eq 'check-tampered')
+
+    # P1-9 & P1-10: quota.ps1 single-agent fixtures (warning-prefixed Claude JSON + floored agy 0.096 -> 9%)
+    $quotaScript = Join-Path $PSScriptRoot 'quota.ps1'
+    $qClaudeWarn = "Warning: no stdin`n" + '{"result":"Current session: 38% used\nCurrent week (all models): 22% used"}'
+    $qc = (& $quotaScript -Agent claude -ClaudeFixture $qClaudeWarn -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 parses warning-prefixed Claude JSON on 5.1 and 7' ($qc.agent -eq 'claude' -and $qc.'5h' -eq 62 -and $qc.week -eq 78 -and $qc.usable -eq $true)
+    $qClaudeLow = '{"result":"Current session: 95% used\nCurrent week (all models): 20% used"}'
+    $qcl = (& $quotaScript -Agent claude -ClaudeFixture $qClaudeLow -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 marks low 5h Claude unusable' ($qcl.'5h' -eq 5 -and $qcl.usable -eq $false)
+    $qAgy96 = '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.096},{"window":"weekly","remaining_fraction":0.80}]}]}}}'
+    $qa = (& $quotaScript -Agent agy -AgyUsageFixture $qAgy96 -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 floors agy 0.096 to 9% (unusable, matching dispatch.ps1)' ($qa.'5h' -eq 9 -and $qa.week -eq 80 -and $qa.usable -eq $false)
+    $qAgy29 = '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"5h","remaining_fraction":0.29},{"window":"weekly","remaining_fraction":0.80}]}]}}}'
+    $qa29 = (& $quotaScript -Agent agy -Min5h 29 -AgyUsageFixture $qAgy29 -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 decimal floor keeps 0.29 as 29% (no float drift to 28)' ($qa29.'5h' -eq 29 -and $qa29.usable -eq $true)
+    $qClaudeErr = '{"is_error":true,"result":"Current session: 10% used\nCurrent week (all models): 10% used"}'
+    $qce = (& $quotaScript -Agent claude -ClaudeFixture $qClaudeErr -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 rejects Claude JSON with is_error:true even if result has percentages' ($qce.usable -eq $false -and $null -eq $qce.'5h')
+
+    # P1-10: dispatch.ps1 actually enforces Claude quota guard (copy dispatch + fake quota into disposable repo)
+    $qLab = Join-Path $lab 'qrepo'
+    New-Item -ItemType Directory -Force "$qLab/tools" | Out-Null
+    Copy-Item $dispatch "$qLab/tools/dispatch.ps1"
+    Set-Content "$qLab/tools/quota.ps1" -Encoding ascii -Value 'param($Agent, $Min5h, $MinWeek, [switch]$Json) ''{"agent":"claude","5h":5,"week":80,"usable":false}'''
+    $l7 = Join-Path $lab 'l7.jsonl'
+    $c7Args = @($extra) + @('-File', "$qLab/tools/dispatch.ps1", '-Agent', 'claude', '-Kind', 'judge', '-Prompt', 'hi', '-Dir', $work, '-Log', $l7)
+    $global:LASTEXITCODE = 0; $null = & $shell @c7Args 2>&1; $c7 = $LASTEXITCODE
+    $r7 = (Get-Content -Raw $l7) | ConvertFrom-Json
+    Check 'dispatch.ps1 stops Claude with exit 2 when quota is below floor' ($c7 -eq 2 -and $r7.status -eq 'quota-stop')
 } finally {
     $env:PATH = $oldPath
     $env:FAKE_AGY_MODE = ''

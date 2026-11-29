@@ -167,6 +167,9 @@ $wanted = '(?<![a-z0-9])(?:' + ($terms -join '|') + ')'
 $take = $Limit * [int][math]::Max(1, [math]::Ceiling(($end - $start).TotalDays))
 $pool = if ($terms) { 1000 } else { [math]::Min(1000, $take) }
 $successfulFeeds = 0
+$succeededSources = [Collections.Generic.List[string]]::new()
+$partialSources = [Collections.Generic.List[string]]::new()
+$failedSources = [Collections.Generic.List[string]]::new()
 # LINQ's stable sort preserves API order for equal timestamps on both PowerShell versions.
 $byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
 $sources = @('Show HN', 'HF Daily Papers', 'V2EX')
@@ -231,6 +234,7 @@ foreach ($source in $sources) {
                         }
                     }
                     if ($pages -gt $HNPageBudget) {
+                        $partFail++
                         Write-Warning "$source query '$q' coverage is incomplete: page budget $HNPageBudget of $pages available pages."
                     }
                 }
@@ -358,14 +362,15 @@ foreach ($source in $sources) {
                 $ids = foreach ($q in $queries) {
                     $u = "https://www.youtube.com/results?search_query=$([uri]::EscapeDataString($q))&sp=$filter"
                     $found = @(yt-dlp $u --flat-playlist --playlist-end $per --print '%(id)s' 2>$null)
-                    if ($LASTEXITCODE -eq 0 -or $found.Count) { $searchOk++ } else { Write-Warning "$source search '$q' failed (yt-dlp exit $LASTEXITCODE)" }
+                    if ($LASTEXITCODE -eq 0 -or $found.Count) { $searchOk++; $partOk++ } else { $partFail++; Write-Warning "$source search '$q' failed (yt-dlp exit $LASTEXITCODE)" }
                     foreach ($id in $found) { if ($id -match '^[\w-]{11}$' -and $seen.Add($id)) { $id } }
                 }
                 if (!$searchOk) { $ErrorActionPreference = 'Stop'; throw 'every YouTube search failed' }
                 if ($ids) {
                     $urls = @($ids | ForEach-Object { "https://www.youtube.com/watch?v=$_" })
                     $sep = [char]31  # unit separator: channel names and titles can contain '|'
-                    $lines = yt-dlp --skip-download --no-playlist --ignore-errors --print "%(timestamp)s$sep%(id)s$sep%(channel)s$sep%(title)s" @urls 2>$null
+                    $lines = @(yt-dlp --skip-download --no-playlist --ignore-errors --print "%(timestamp)s$sep%(id)s$sep%(channel)s$sep%(title)s" @urls 2>$null)
+                    if ($LASTEXITCODE -ne 0 -or $lines.Count -lt $urls.Count) { $partFail++ }
                     foreach ($line in $lines) {
                         $ts, $id, $ch, $title = $line -split $sep, 4
                         if ($ts -notmatch '^\d+$') { continue }
@@ -412,8 +417,24 @@ foreach ($source in $sources) {
         }
         $picked
         $successfulFeeds++
+        if ($partFail -gt 0) { $partialSources.Add($source) } else { $succeededSources.Add($source) }
     } catch {
+        $failedSources.Add($source)
         Write-Warning "$source unavailable: $($_.Exception.Message)"
     }
+}
+if ($OutDir) {
+    if (!(Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
+    $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
+    # Named sample-summary.json (not discover-*.json) so merge-leads.ps1 never mistakes it for a source shard.
+    # Written even when all feeds fail so an earlier complete=true summary is never left stale.
+    $summaryDoc = [ordered]@{
+        since = $start.ToString('o'); until = $end.ToString('o'); fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o')
+        interest = @($Interest); succeeded = @($succeededSources); partial = @($partialSources); failed = @($failedSources)
+        complete = ($successfulFeeds -gt 0 -and $failedSources.Count -eq 0 -and $partialSources.Count -eq 0)
+    }
+    $summaryPath = Join-Path $OutDir 'sample-summary.json'
+    [IO.File]::WriteAllText("$summaryPath.partial", (ConvertTo-Json -InputObject $summaryDoc -Depth 5), [Text.UTF8Encoding]::new($false))
+    Move-Item -LiteralPath "$summaryPath.partial" -Destination $summaryPath -Force
 }
 if (!$successfulFeeds) { throw 'All feeds failed. Retry or open the source sites directly.' }

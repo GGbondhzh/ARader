@@ -453,4 +453,19 @@ Check 'merge-leads ranks rows seen only on skills.sh below others, but not when 
         $good = @($rows | ForEach-Object { $_.Sources -contains 'GitHub Trending' }).IndexOf($true)
         $promo -eq ($order.Count - 1) -and $good -ge 0 -and $hn -ge 0 -and $good -lt $promo -and $hn -lt $promo
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
-}if ($failures) { throw "$failures of 19 checks failed" }
+}
+Check 'discover writes sample-summary.json with per-source status and complete flag without breaking merge-leads' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-summary-" + [guid]::NewGuid().ToString('N'))
+    try {
+        $unavailable = @()
+        $null = & $Collector -Since $since -Until $until -Limit 5 -OutDir $dir -WarningAction SilentlyContinue
+        $s1 = Get-Content -Raw (Join-Path $dir 'sample-summary.json') | ConvertFrom-Json
+        $unavailable = @('www.v2ex.com')
+        $null = & $Collector -Since $since -Until $until -Limit 5 -OutDir $dir -WarningAction SilentlyContinue
+        $s2 = Get-Content -Raw (Join-Path $dir 'sample-summary.json') | ConvertFrom-Json
+        $ledger = Join-Path $dir 'ledger.jsonl'; Set-Content $ledger '' -Encoding ascii
+        $merged = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger)
+        $s1.complete -eq $true -and @($s1.failed).Count -eq 0 -and $s2.complete -eq $false -and (@($s2.failed) -contains 'V2EX') -and $merged.Count -gt 0
+    } finally { $unavailable = @(); Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if ($failures) { throw "$failures of 20 checks failed" }

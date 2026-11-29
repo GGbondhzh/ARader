@@ -56,6 +56,33 @@ try {
     $jStdin = '{"url":"https://json-stdin.example/1","source":"Stdin","status":"read","note":"via pipe"}'
     $null = $jStdin | & powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -Command "& '$k' -Root '$root' -AddJson -"
     Check 'AddJson - reads JSON from stdin across processes' ($LASTEXITCODE -eq 0 -and ((& $k -Root $root -Find 'json-stdin.example') -join "`n") -match 'via pipe')
+    $commaHits = (& powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -File $k -Root $root -Find 'json-cross.example,json-stdin.example') -join "`n"
+    Check 'Find splits comma-separated terms across powershell -File' ($LASTEXITCODE -eq 0 -and $commaHits -match 'from-child' -and $commaHits -match 'via pipe')
+    New-Item -ItemType Directory -Force "$root/experiments/demo", "$root/runs" | Out-Null
+    Set-Content "$root/experiments/demo/RESULT.md" 'UniqueResultToken from experiment conclusion' -Encoding utf8
+    Set-Content "$root/runs/2026-11-29.md" ((1..20 | ForEach-Object { "UniqueResultToken run line $_" }) -join "`n") -Encoding utf8
+    $expHits = (& $k -Root $root -Find 'UniqueResultToken') -join "`n"
+    Check 'Find searches experiments/*/RESULT.md without being crowded out by runs/' ($expHits -match 'result\s+experiments\\demo\\RESULT\.md:1')
+    $beforeLines = @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count
+    $dry = & $k -Root $root -AddJson '{"url":"https://dry.example/1","source":"Dry","status":"read","note":"dry"}' -DryRun
+    Check 'AddJson -DryRun validates without appending' ($dry.key -eq 'dry.example/1' -and @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count -eq $beforeLines)
+    Check 'AddJson -DryRun still rejects invalid parked row' (Throws { & $k -Root $root -AddJson '{"url":"https://dry.example/2","source":"Dry","status":"parked","note":"no reopen"}' -DryRun })
+    $null = & $k -Root $root -AddJson '{"url":"https://idem.example/1","source":"Idem","status":"read","note":"once"}' -Idempotent
+    $afterOnce = @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count
+    $null = & $k -Root $root -AddJson '{"url":"https://idem.example/1","source":"Idem","status":"read","note":"once"}' -Idempotent
+    Check 'AddJson -Idempotent skips duplicate row on retry' (@([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count -eq $afterOnce)
+    $null = & $k -Root $root -AddJson '{"url":"https://idem-upd.example/1","source":"Idem","status":"parked","note":"same","reopen":"v1"}' -Idempotent
+    $afterV1 = @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count
+    $null = & $k -Root $root -AddJson '{"url":"https://idem-upd.example/1","source":"Idem","status":"parked","note":"same","reopen":"v2"}' -Idempotent
+    Check 'AddJson -Idempotent keeps legitimate update when reopen changes' (@([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count -eq ($afterV1 + 1))
+    # Missing trailing newline in existing ledger must not corrupt JSONL when appending a new row:
+    $noNlRoot = Join-Path ([IO.Path]::GetTempPath()) ("aaa-nonl-" + [guid]::NewGuid())
+    New-Item -ItemType Directory $noNlRoot | Out-Null
+    try {
+        [IO.File]::WriteAllText("$noNlRoot/ledger.jsonl", '{"date":"2026-11-29","key":"a.example/1","url":"https://a.example/1","source":"S","status":"read","note":"first"}')
+        $null = & $k -Root $noNlRoot -AddJson '{"url":"https://a.example/2","source":"S","status":"read","note":"second"}'
+        Check 'AddJson separates new row when existing ledger lacks trailing newline' (((& $k -Root $noNlRoot -Find 'second') -join "`n") -match 'second')
+    } finally { Remove-Item -LiteralPath $noNlRoot -Recurse -Force -ErrorAction SilentlyContinue }
     foreach ($i in 1..300) { [IO.File]::AppendAllText("$root/ledger.jsonl", (@{ date = '2026-01-01'; key = "o$i"; url = "https://o.example/$i"; source = "Old$i"; status = 'seen'; note = 'n' } | ConvertTo-Json -Compress) + "`n") }
     Check 'brief stays under 60 lines with 300 old leads' (@(& $k -Root $root).Count -lt 60)
     [IO.File]::AppendAllText("$root/ledger.jsonl", "broken`n")

@@ -5,8 +5,8 @@
 # Kind -> starting effort: judge = low; code = low when -Check is given, else medium; design / debug = medium.
 # -Effort <level> overrides the start. With -Check (a command run in -Dir, exit 0 = pass) a failed attempt is retried
 # one rung higher (low -> medium -> high -> xhigh), up to -MaxEffort, in the same -Dir with the check output appended.
-# Quota guard before every attempt: codex via tools/codex-quota.ps1, agy via `agy -p /usage` (5h < 10 or week < 25
-# -> stop). Claude has no quota CLI: the caller checks its session usage tool first.
+# Quota guard before every attempt: codex via tools/codex-quota.ps1, claude via tools/quota.ps1 -Agent claude,
+# agy via `agy -p /usage` (5h < 10 or week < 25 -> stop; unreadable quota stops too).
 # Every attempt is appended as one JSON line to -Log (default <Dir>/dispatch.jsonl). Keep this file ASCII.
 # Files named in -Check that exist in -Dir before the run are hashed; if the agent changes one, the attempt is
 # 'check-tampered' and dispatch exits 3 without retrying. Exit codes: 0 pass/done, 1 check failed at -MaxEffort,
@@ -49,8 +49,15 @@ function Get-StartEffort {
 function Test-Quota {
     if ($NoQuotaGuard) { return $true }
     if ($Agent -eq 'codex') {
-        & pwsh -NoProfile -File (Join-Path $repo 'tools/codex-quota.ps1') -Min5h 10 -MinWeek 25 | Out-Null
-        return ($LASTEXITCODE -eq 0)
+        $global:LASTEXITCODE = 0
+        try { & (Join-Path $repo 'tools/codex-quota.ps1') -Min5h 10 -MinWeek 25 | Out-Null; return ($LASTEXITCODE -eq 0) }
+        catch { return $false }
+    }
+    if ($Agent -eq 'claude') {
+        try {
+            $q = (& (Join-Path $repo 'tools/quota.ps1') -Agent claude -Min5h 10 -MinWeek 25 -Json | Out-String) | ConvertFrom-Json
+            return ($null -ne $q -and $q.usable -eq $true)
+        } catch { return $false }
     }
     if ($Agent -eq 'agy') {
         $q = Get-AgyUsage

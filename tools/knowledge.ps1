@@ -11,6 +11,8 @@ param(
     [Parameter(ParameterSetName = 'Plan', Mandatory)] [ValidateRange(1, 200)] [int] $Plan,
     [Parameter(ParameterSetName = 'Add', Mandatory)] [hashtable] $Add,
     [Parameter(ParameterSetName = 'AddJson', Mandatory)] [string] $AddJson,
+    [switch] $DryRun,
+    [switch] $Idempotent,
     [string] $Root,
     [datetime] $Today = (Get-Date)
 )
@@ -106,7 +108,32 @@ switch ($PSCmdlet.ParameterSetName) {
             status = $Add.status; changed = $Add.changed; note = $Add.note; reopen = $Add.reopen; due = $Add.due; method = $Add.method }
         $out = [ordered]@{}
         foreach ($k in $row.Keys) { if ($row[$k]) { $out[$k] = $row[$k] } }
-        [IO.File]::AppendAllText($file, (($out | ConvertTo-Json -Compress) + "`n"))
+        if ($Idempotent -and $rows.Count) {
+            # Compare full normalized record fields (excluding seq) so legitimate updates (e.g. reopen v1 -> v2) are kept.
+            $sameFields = 'date', 'key', 'url', 'source', 'via', 'status', 'changed', 'note', 'reopen', 'due', 'method'
+            $isDup = $false
+            foreach ($prev in $rows) {
+                $matchAll = $true
+                foreach ($f in $sameFields) {
+                    $pv = if ($prev.PSObject.Properties[$f]) { [string] $prev.$f } else { '' }
+                    $nv = if ($out.Contains($f)) { [string] $out[$f] } else { '' }
+                    if ($pv -cne $nv) { $matchAll = $false; break }
+                }
+                if ($matchAll) { $isDup = $true; break }
+            }
+            if ($isDup) { return [pscustomobject] $out }
+        }
+        if (!$DryRun) {
+            $prefix = ''
+            if (Test-Path -LiteralPath $file -PathType Leaf) {
+                $fi = Get-Item -LiteralPath $file
+                if ($fi.Length -gt 0) {
+                    $fs = [IO.FileStream]::new($file, [IO.FileMode]::Open, [IO.FileAccess]::Read, ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+                    try { $fs.Seek(-1, [IO.SeekOrigin]::End) | Out-Null; if ($fs.ReadByte() -ne 10) { $prefix = "`n" } } finally { $fs.Dispose() }
+                }
+            }
+            [IO.File]::AppendAllText($file, ($prefix + ($out | ConvertTo-Json -Compress) + "`n"))
+        }
         [pscustomobject] $out
     }
     'Plan' {
@@ -132,19 +159,38 @@ switch ($PSCmdlet.ParameterSetName) {
         [pscustomobject]@{ Source = $label; Slots = $explore; Weight = $null; Reviewed = 0 }
     }
     'Find' {
-        $pattern = ($Find | ForEach-Object { [regex]::Escape($_) }) -join '|'
+        $findTerms = @($Find | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if (!$findTerms.Count) { return }
+        $pattern = ($findTerms | ForEach-Object { [regex]::Escape($_) }) -join '|'
+        $rootPrefix = $Root.TrimEnd('\', '/').Length + 1
         $latest.Values | Where-Object { "$($_.key) $($_.source) $($_.note) $($_.reopen) $($_.changed)" -match $pattern } |
             ForEach-Object { "ledger  [$($_.status)] $($_.key) | $($_.note)" + $(if ($_.reopen) { " | reopen: $($_.reopen)" }) }
+        $expRoot = Join-Path $Root 'experiments'
+        $results = @(if (Test-Path -LiteralPath $expRoot -PathType Container) {
+            Get-ChildItem -LiteralPath $expRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name |
+                ForEach-Object { Join-Path $_.FullName 'RESULT.md' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+        })
+        if ($results) {
+            Select-String -LiteralPath $results -Pattern $pattern -Encoding UTF8 | Select-Object -First 15 | ForEach-Object {
+                $t = $_.Line.Trim(); if ($t.Length -gt 140) { $t = $t.Substring(0, 140) + '...' }
+                "result  $($_.Path.Substring($rootPrefix)):$($_.LineNumber) $t" }
+        }
         $docs = @('CATALOG.md', 'SOURCES.md', 'DEPENDENCIES.md', 'NEXT.md' | ForEach-Object { Join-Path $Root $_ }) +
             @(Get-ChildItem (Join-Path $Root 'runs') -Filter *.md -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object FullName)
         $docs = @($docs | Where-Object { Test-Path -LiteralPath $_ })
         if ($docs) {
             Select-String -LiteralPath $docs -Pattern $pattern -Encoding UTF8 | Select-Object -First 15 | ForEach-Object {
                 $t = $_.Line.Trim(); if ($t.Length -gt 140) { $t = $t.Substring(0, 140) + '...' }
-                "note    $($_.Path.Substring($Root.TrimEnd("\", "/").Length + 1)):$($_.LineNumber) $t" }
+                "note    $($_.Path.Substring($rootPrefix)):$($_.LineNumber) $t" }
         }
         $inventory = Join-Path $Root 'tools/inventory.ps1'
-        if (Test-Path -LiteralPath $inventory) { & $inventory -Query $Find | ForEach-Object { "skill   $($_.Name) ($($_.Scope), $($_.ExpectedFor))" } | Sort-Object -Unique }
+        if (Test-Path -LiteralPath $inventory) {
+            try {
+                & $inventory -Query $findTerms | ForEach-Object { "skill   $($_.Name) ($($_.Scope), $($_.ExpectedFor))" } | Sort-Object -Unique
+            } catch {
+                Write-Warning "inventory search unavailable: $($_.Exception.Message)"
+            }
+        }
     }
     'Brief' {
         $day = $Today.ToString('yyyy-MM-dd')
