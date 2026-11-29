@@ -207,7 +207,7 @@ Check 'A multi-day window with a large -Limit does not trip the parameter range'
 }
 Check 'Scripts that must run on Windows PowerShell 5.1 stay ASCII' {
     # 5.1 reads BOM-less UTF-8 as ANSI; 2026-11-27 Chinese regex terms in merge-leads.ps1 broke parsing there.
-    foreach ($name in 'discover.ps1', 'merge-leads.ps1', 'test-discover.ps1', 'lead-key.ps1', 'knowledge.ps1', 'codex-quota.ps1', 'quota.ps1', 'dispatch.ps1', 'test-dispatch.ps1', 'publish-report.ps1', 'check-docs.ps1', 'start.ps1', 'watch-releases.ps1', 'read-douyin.ps1', 'feedback.ps1', 'feedback-state.ps1', 'notify.ps1') {
+    foreach ($name in 'discover.ps1', 'merge-leads.ps1', 'test-discover.ps1', 'lead-key.ps1', 'knowledge.ps1', 'inventory.ps1', 'codex-quota.ps1', 'quota.ps1', 'dispatch.ps1', 'test-dispatch.ps1', 'publish-report.ps1', 'check-docs.ps1', 'start.ps1', 'watch-releases.ps1', 'read-douyin.ps1', 'feedback.ps1', 'feedback-state.ps1', 'notify.ps1') {
         $bytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name))
         if (@($bytes | Where-Object { $_ -gt 127 }).Count) { throw "$name has non-ASCII bytes" }
     }
@@ -468,4 +468,108 @@ Check 'discover writes sample-summary.json with per-source status and complete f
         $s1.complete -eq $true -and @($s1.failed).Count -eq 0 -and $s2.complete -eq $false -and (@($s2.failed) -contains 'V2EX') -and $merged.Count -gt 0
     } finally { $unavailable = @(); Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
-if ($failures) { throw "$failures of 20 checks failed" }
+Check 'Sources selects only the requested feeds, maps aliases, deduplicates, and rejects unknown or mixed input' {
+    # Restore clean fixtures in case earlier checks mutated them
+    $v2 = @(for ($i = 0; $i -lt $names.Count; $i++) { @{ created = $epoch + $offsets[$i]; title = "v2-$($names[$i])"; url = "https://example.org/v2/$($names[$i])" } })
+    $hn = @(for ($i = 0; $i -lt $names.Count; $i++) { @{ created_at_i = $epoch + $offsets[$i]; title = "hn-$($names[$i])"; objectID = $names[$i]; url = "https://example.org/hn/$($names[$i])" } })
+    $unavailable = @('hn.algolia.com', 'huggingface.co')
+    try {
+        $onlyV2 = @(& $Collector -Since $since -Until $until -Limit 10 -Sources 'V2EX' -WarningAction SilentlyContinue)
+        if ($onlyV2.Count -ne 4 -or @($onlyV2 | Where-Object Source -ne 'V2EX').Count) { throw "Expected 4 V2EX rows, got $($onlyV2.Count)" }
+
+        $unavailable = @('huggingface.co')
+        $two = @(& $Collector -Since $since -Until $until -Limit 10 -Sources 'show-hn, V2EX, Show HN' -WarningAction SilentlyContinue)
+        $gotSources = @($two | ForEach-Object Source | Select-Object -Unique)
+        if ($two.Count -ne 8 -or ($gotSources -join ',') -cne 'Show HN,V2EX') { throw "Unexpected two-source result: $($gotSources -join ',') ($($two.Count))" }
+
+        $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-sources-" + [guid]::NewGuid().ToString('N'))
+        try {
+            # Targeted run into an empty folder never claims full-run completeness.
+            $null = & $Collector -Since $since -Until $until -Limit 10 -Sources @('v2ex') -OutDir $dir -WarningAction SilentlyContinue
+            $summary = Get-Content -Raw (Join-Path $dir 'sample-summary.json') | ConvertFrom-Json
+            if ($summary.complete -or !$summary.targeted -or (@($summary.succeeded) -join ',') -cne 'V2EX' -or @($summary.failed).Count -ne 0) {
+                throw "Bad fresh targeted sample-summary: $($summary | ConvertTo-Json -Compress)"
+            }
+        } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+
+        # Targeted retry into a folder with an incomplete full run keeps unrelated failures and only completes when all are resolved.
+        $retryDir = Join-Path ([IO.Path]::GetTempPath()) ("discover-retry-" + [guid]::NewGuid().ToString('N'))
+        try {
+            $unavailable = @('www.v2ex.com')
+            $null = & $Collector -Since $since -Until $until -Limit 10 -OutDir $retryDir -WarningAction SilentlyContinue
+            $sFail = Get-Content -Raw (Join-Path $retryDir 'sample-summary.json') | ConvertFrom-Json
+            if ($sFail.complete -or !(@($sFail.failed) -contains 'V2EX')) { throw 'Expected V2EX failure before retry' }
+
+            # Retrying Show HN leaves V2EX failed and complete=false.
+            $null = & $Collector -Since $since -Until $until -Limit 10 -Sources 'show-hn' -OutDir $retryDir -WarningAction SilentlyContinue
+            $sStillFail = Get-Content -Raw (Join-Path $retryDir 'sample-summary.json') | ConvertFrom-Json
+            if ($sStillFail.complete -or !(@($sStillFail.failed) -contains 'V2EX') -or !(@($sStillFail.succeeded) -contains 'Show HN')) {
+                throw "Unrelated -Sources retry cleared V2EX failure: $($sStillFail | ConvertTo-Json -Compress)"
+            }
+
+            # Retrying V2EX once recovered clears V2EX from failed and marks complete=true.
+            $unavailable = @()
+            $null = & $Collector -Since $since -Until $until -Limit 10 -Sources 'V2EX' -OutDir $retryDir -WarningAction SilentlyContinue
+            $sFixed = Get-Content -Raw (Join-Path $retryDir 'sample-summary.json') | ConvertFrom-Json
+            if (!$sFixed.complete -or @($sFixed.failed).Count -ne 0 -or !(@($sFixed.succeeded) -contains 'V2EX') -or !(@($sFixed.succeeded) -contains 'HF Daily Papers')) {
+                throw "Resolving failed source via -Sources did not complete summary: $($sFixed | ConvertTo-Json -Compress)"
+            }
+        } finally { Remove-Item -LiteralPath $retryDir -Recurse -Force -ErrorAction SilentlyContinue }
+
+        $badOk = $false
+        try { $null = & $Collector -Since $since -Until $until -Sources 'NotARealFeed' -WarningAction SilentlyContinue }
+        catch { $badOk = ($_.Exception.Message -match "Unknown source 'NotARealFeed'") }
+        if (!$badOk) { throw 'Unknown source did not throw' }
+
+        $emptyOk = $false
+        try { $null = & $Collector -Since $since -Until $until -Sources '' -WarningAction SilentlyContinue }
+        catch { $emptyOk = ($_.Exception.Message -match 'Sources is empty') }
+        if (!$emptyOk) { throw 'Empty -Sources did not throw' }
+
+        $mixOk = $false
+        try { $null = & $Collector -Since $since -Until $until -Sources 'V2EX' -HNStories -WarningAction SilentlyContinue }
+        catch { $mixOk = ($_.Exception.Message -match 'Do not combine -Sources') }
+        if (!$mixOk) { throw 'Mixing -Sources and switch did not throw' }
+        $true
+    } finally { $unavailable = @() }
+}
+Check 'merge-leads Topic matches expanded AI/media-gen/versioned terms individually and avoids ambiguous false positives' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("merge-topic-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $dir | Out-Null
+    try {
+        $t = '2026-11-28T10:00:00Z'
+        $zhVideoGen = -join ([char[]](0x89C6, 0x9891, 0x751F, 0x6210))
+        $zhTextToImg = -join ([char[]](0x6587, 0x751F, 0x56FE))
+        $zhFalseImg = -join ([char[]](0x5B66, 0x751F, 0x56FE, 0x4E66, 0x9986))
+        $leads = @(
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Run Qwen2VL locally'; Url = 'https://example.org/p1'; Project = 'https://github.com/u/p1' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Training a character LoRA'; Url = 'https://example.org/p2'; Project = 'https://github.com/u/p2' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'FLUX.3 Klein weights'; Url = 'https://example.org/p3'; Project = 'https://github.com/u/p3' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Opus 5.5 Rust code'; Url = 'https://example.org/p4'; Project = 'https://github.com/u/p4' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'OpenCode desktop client'; Url = 'https://example.org/p5'; Project = 'https://github.com/u/p5' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = "MAGI-2 $zhVideoGen web app"; Url = 'https://example.org/p6'; Project = 'https://github.com/u/p6' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = "$zhTextToImg workflow"; Url = 'https://example.org/p7'; Project = 'https://github.com/u/p7' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Haiku OS R1/beta6'; Url = 'https://example.org/n1'; Project = 'https://github.com/u/n1' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Opus audio codec encoder'; Url = 'https://example.org/n2'; Project = 'https://github.com/u/n2' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Meshtastic LoRa mesh node'; Url = 'https://example.org/n3'; Project = 'https://github.com/u/n3' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Flux GitOps for Kubernetes'; Url = 'https://example.org/n4'; Project = 'https://github.com/u/n4' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Fast video player with low memory'; Url = 'https://example.org/n5'; Project = 'https://github.com/u/n5' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = "$zhFalseImg search"; Url = 'https://example.org/n6'; Project = 'https://github.com/u/n6' }
+        )
+        [IO.File]::WriteAllText((Join-Path $dir 'discover-show-hn.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ source = 'Show HN'; since = $t; until = $t; leads = $leads })), [Text.UTF8Encoding]::new($false))
+        $ledger = Join-Path $dir 'ledger.jsonl'; Set-Content $ledger '' -Encoding ascii
+        $noFb = Join-Path $dir 'none-fb.jsonl'
+        $rows = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger -Feedback $noFb)
+        $byUrl = @{}
+        foreach ($r in $rows) { $byUrl[$r.Url] = $r.Score }
+        # github (+2) + topic (+2) = 4 for p1..p7; github (+2) - topic (-2) = 0 for n1..n6
+        foreach ($k in 'p1','p2','p3','p4','p5','p6','p7') {
+            if ($byUrl["https://example.org/$k"] -ne 4) { throw "Expected positive score 4 for $k, got $($byUrl["https://example.org/$k"])" }
+        }
+        foreach ($k in 'n1','n2','n3','n4','n5','n6') {
+            if ($byUrl["https://example.org/$k"] -ne 0) { throw "Expected negative score 0 for $k, got $($byUrl["https://example.org/$k"])" }
+        }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if ($failures) { throw "$failures of 22 checks failed" }

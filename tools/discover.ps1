@@ -9,6 +9,8 @@
 # -GitHubTrending adds GitHub's trend snapshots (monthly covered 10/19 repos in the 2026-11-29 check); sample daily to build history.
 # -SkillsTrending adds skills.sh 24h trending skills (covered 10/10 top skills in the 2026-11-29 check); sample once daily.
 # -Trendshift adds the daily homepage snapshot (5/5 repos in the 2026-11-29 check); sample once daily to build history.
+# -Sources selects an exact list of sources (canonical names, shard slugs, or switch names; comma-separated or array)
+# instead of the default three plus switches; useful for single-source retries or targeted sampling.
 [CmdletBinding()]
 param(
     [DateTimeOffset] $Until = [DateTimeOffset]::UtcNow,
@@ -36,7 +38,8 @@ param(
     [switch] $GitHubTrending,
     [string[]] $GitHubTrendingSince = @('daily','weekly','monthly'),
     [switch] $SkillsTrending,
-    [switch] $Trendshift
+    [switch] $Trendshift,
+    [string[]] $Sources = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -172,14 +175,58 @@ $partialSources = [Collections.Generic.List[string]]::new()
 $failedSources = [Collections.Generic.List[string]]::new()
 # LINQ's stable sort preserves API order for equal timestamps on both PowerShell versions.
 $byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
-$sources = @('Show HN', 'HF Daily Papers', 'V2EX')
-if ($HNStories) { $sources += 'HN' }
-if ($Reddit) { $sources += 'Reddit' }
-if ($YouTube) { $sources += 'YouTube' }
-if ($GitHubTrending) { $sources += 'GitHub Trending' }
-if ($SkillsTrending) { $sources += 'skills.sh Trending' }
-if ($Trendshift) { $sources += 'Trendshift' }
-foreach ($source in $sources) {
+$sourceMap = @{
+    'show hn'            = 'Show HN'
+    'show-hn'            = 'Show HN'
+    'showhn'             = 'Show HN'
+    'hf daily papers'    = 'HF Daily Papers'
+    'hf-daily-papers'    = 'HF Daily Papers'
+    'hf'                 = 'HF Daily Papers'
+    'v2ex'               = 'V2EX'
+    'hn'                 = 'HN'
+    'hnstories'          = 'HN'
+    'hn-stories'         = 'HN'
+    'reddit'             = 'Reddit'
+    'youtube'            = 'YouTube'
+    'github trending'    = 'GitHub Trending'
+    'github-trending'    = 'GitHub Trending'
+    'githubtrending'     = 'GitHub Trending'
+    'skills.sh trending' = 'skills.sh Trending'
+    'skills-sh-trending' = 'skills.sh Trending'
+    'skills-trending'    = 'skills.sh Trending'
+    'skillstrending'     = 'skills.sh Trending'
+    'skills.sh'          = 'skills.sh Trending'
+    'trendshift'         = 'Trendshift'
+}
+if ($PSBoundParameters.ContainsKey('Sources')) {
+    if ($HNStories -or $Reddit -or $YouTube -or $GitHubTrending -or $SkillsTrending -or $Trendshift) {
+        throw 'Do not combine -Sources with source switches (-HNStories, -Reddit, -YouTube, -GitHubTrending, -SkillsTrending, -Trendshift).'
+    }
+    $requested = @($Sources | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    if (!$requested.Count) {
+        throw 'Sources is empty; give one or more of: Show HN, HF Daily Papers, V2EX, HN, Reddit, YouTube, GitHub Trending, skills.sh Trending, Trendshift.'
+    }
+    $selectedList = [Collections.Generic.List[string]]::new()
+    $seenSources = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($token in $requested) {
+        $key = ($token.ToLowerInvariant() -replace '\s+', ' ')
+        if (!$sourceMap.ContainsKey($key)) {
+            throw "Unknown source '$token'. Valid sources: Show HN, HF Daily Papers, V2EX, HN, Reddit, YouTube, GitHub Trending, skills.sh Trending, Trendshift."
+        }
+        $canonical = $sourceMap[$key]
+        if ($seenSources.Add($canonical)) { $selectedList.Add($canonical) }
+    }
+    $selectedSources = $selectedList.ToArray()
+} else {
+    $selectedSources = @('Show HN', 'HF Daily Papers', 'V2EX')
+    if ($HNStories) { $selectedSources += 'HN' }
+    if ($Reddit) { $selectedSources += 'Reddit' }
+    if ($YouTube) { $selectedSources += 'YouTube' }
+    if ($GitHubTrending) { $selectedSources += 'GitHub Trending' }
+    if ($SkillsTrending) { $selectedSources += 'skills.sh Trending' }
+    if ($Trendshift) { $selectedSources += 'Trendshift' }
+}
+foreach ($source in $selectedSources) {
     $partOk = 0; $partFail = 0   # sub-requests (HF days, HN pages, Reddit pages): one failing keeps the rest
     try {
         $leads = switch ($source) {
@@ -428,12 +475,46 @@ if ($OutDir) {
     $OutDir = (Resolve-Path -LiteralPath $OutDir).Path
     # Named sample-summary.json (not discover-*.json) so merge-leads.ps1 never mistakes it for a source shard.
     # Written even when all feeds fail so an earlier complete=true summary is never left stale.
-    $summaryDoc = [ordered]@{
-        since = $start.ToString('o'); until = $end.ToString('o'); fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o')
-        interest = @($Interest); succeeded = @($succeededSources); partial = @($partialSources); failed = @($failedSources)
-        complete = ($successfulFeeds -gt 0 -and $failedSources.Count -eq 0 -and $partialSources.Count -eq 0)
-    }
+    # When -Sources targets specific feeds, merge into an existing summary instead of erasing unrelated failures,
+    # and never mark a targeted run into an empty folder as complete.
     $summaryPath = Join-Path $OutDir 'sample-summary.json'
+    $isTargeted = $PSBoundParameters.ContainsKey('Sources')
+    $sumSince = $start
+    $sumUntil = $end
+    $sumSucceeded = @($succeededSources)
+    $sumPartial = @($partialSources)
+    $sumFailed = @($failedSources)
+    $sumTargeted = $isTargeted
+    if ($isTargeted -and (Test-Path -LiteralPath $summaryPath)) {
+        try {
+            $oldText = [IO.File]::ReadAllText($summaryPath, [Text.Encoding]::UTF8)
+            $oldSum = if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { $oldText | ConvertFrom-Json -DateKind String } else { $oldText | ConvertFrom-Json }
+            $retried = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+            foreach ($s in $selectedSources) { [void]$retried.Add($s) }
+            $keep = { param($arr) @($arr | Where-Object { $_ -and !$retried.Contains([string]$_) } | ForEach-Object { [string]$_ }) }
+            $sumSucceeded = @(@(& $keep $oldSum.succeeded) + @($succeededSources) | Select-Object -Unique)
+            $sumPartial = @(@(& $keep $oldSum.partial) + @($partialSources) | Select-Object -Unique)
+            $sumFailed = @(@(& $keep $oldSum.failed) + @($failedSources) | Select-Object -Unique)
+            if ($oldSum.since) {
+                $oldSince = [DateTimeOffset]::Parse([string]$oldSum.since)
+                if ($oldSince -lt $sumSince) { $sumSince = $oldSince }
+            }
+            if ($oldSum.until) {
+                $oldUntil = [DateTimeOffset]::Parse([string]$oldSum.until)
+                if ($oldUntil -gt $sumUntil) { $sumUntil = $oldUntil }
+            }
+            $sumTargeted = [bool]$oldSum.targeted
+        } catch {
+            $sumTargeted = $true
+        }
+    }
+    $summaryDoc = [ordered]@{
+        since = $sumSince.ToUniversalTime().ToString('o'); until = $sumUntil.ToUniversalTime().ToString('o')
+        fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); interest = @($Interest)
+        succeeded = @($sumSucceeded); partial = @($sumPartial); failed = @($sumFailed)
+        targeted = $sumTargeted
+        complete = (!$sumTargeted -and $sumSucceeded.Count -gt 0 -and $sumFailed.Count -eq 0 -and $sumPartial.Count -eq 0)
+    }
     [IO.File]::WriteAllText("$summaryPath.partial", (ConvertTo-Json -InputObject $summaryDoc -Depth 5), [Text.UTF8Encoding]::new($false))
     Move-Item -LiteralPath "$summaryPath.partial" -Destination $summaryPath -Force
 }
