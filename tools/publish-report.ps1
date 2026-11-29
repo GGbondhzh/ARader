@@ -41,6 +41,85 @@ function Assert-DisplayedIssue([string] $Path, [datetime] $IssueDate) {
     }
 }
 
+# Offline self-contained HTML guard: refuse active content, redirects, or auto-loaded external resources
+# (e.g. <img src="https://..."> exfiltrating local data when the user opens the desktop report). Keep ASCII.
+function Assert-OfflineSafeHtml([string] $Path) {
+    $rawHtml = [IO.File]::ReadAllText($Path, [Text.Encoding]::UTF8)
+    # Strip well-formed HTML comments so literal tag mentions in comments do not false-positive; refuse unclosed comments.
+    $html = [regex]::Replace($rawHtml, '(?s)<!--.*?-->', '')
+    if ($html -match '<!--') {
+        throw 'Unsafe offline HTML: unclosed HTML comment.'
+    }
+    $forbiddenTags = 'script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'base', 'link', 'form', 'portal', 'svg', 'math'
+    $safeDataMedia = '^data:(?:image/(?:png|jpeg|jpg|gif|webp|avif)|video/(?:mp4|webm)|audio/(?:mpeg|mp4|ogg|wav|webm));base64,'
+    $blockedAttrs = 'srcdoc', 'srcset', 'background', 'action', 'formaction', 'ping', 'data', 'xlink:href', 'manifest', 'archive', 'codebase'
+    $unsafeCss = '(?i)@import|\burl\s*\(|\bimage-set\s*\(|expression\s*\(|\\[0-9a-f]'
+    $styleOpens = [regex]::Matches($html, '(?is)<style\b').Count
+    $styleMatches = [regex]::Matches($html, '(?is)<style\b[^>]*>(.*?)</style[\s\t\r\n]*>')
+    if ($styleOpens -ne $styleMatches.Count) {
+        throw 'Unsafe offline HTML: malformed or unclosed <style> block.'
+    }
+    foreach ($styleMatch in $styleMatches) {
+        $css = [regex]::Replace($styleMatch.Groups[1].Value, '(?s)/\*.*?\*/', '')
+        if ($css -match $unsafeCss) {
+            throw 'Unsafe offline HTML: external or active CSS rule in <style>.'
+        }
+    }
+    if ($html -match '(?is)<\s*(?:script|iframe|frame|frameset|object|embed|applet|base|link|form|portal|svg|math)\b') {
+        throw 'Unsafe offline HTML: forbidden active or external element.'
+    }
+    $bodyNoStyle = [regex]::Replace($html, '(?is)<style\b[^>]*>.*?</style[\s\t\r\n]*>', '')
+    $tagOpens = [regex]::Matches($bodyNoStyle, '(?is)<[a-z][a-z0-9:-]*(?=[\s/>])').Count
+    $tagMatches = [regex]::Matches($bodyNoStyle, '(?is)<([a-z][a-z0-9:-]*)(?:\s((?:"[^"]*"|''[^'']*''|[^>"''])*))?\s*/?>')
+    if ($tagOpens -ne $tagMatches.Count) {
+        throw 'Unsafe offline HTML: malformed tag or unmatched quote.'
+    }
+    foreach ($tagMatch in $tagMatches) {
+        $tag = $tagMatch.Groups[1].Value.ToLowerInvariant()
+        if ($tag -in $forbiddenTags) {
+            throw "Unsafe offline HTML: forbidden <$tag> element."
+        }
+        $attrText = $tagMatch.Groups[2].Value
+        foreach ($attrMatch in [regex]::Matches($attrText, '(?is)([a-z][a-z0-9:_-]*)\s*=\s*(?:"([^"]*)"|''([^'']*)''|([^\s"''=<>`]+))')) {
+            $name = $attrMatch.Groups[1].Value.ToLowerInvariant()
+            $rawVal = if ($attrMatch.Groups[2].Success) { $attrMatch.Groups[2].Value }
+                elseif ($attrMatch.Groups[3].Success) { $attrMatch.Groups[3].Value }
+                else { $attrMatch.Groups[4].Value }
+            $val = [Net.WebUtility]::HtmlDecode($rawVal)
+            $compact = ($val -replace '[\x00-\x20]+', '').ToLowerInvariant()
+            if ($name -match '^on[a-z]+$') {
+                throw "Unsafe offline HTML: event handler attribute $name."
+            }
+            if ($tag -eq 'meta' -and $name -eq 'http-equiv' -and $compact -ne 'content-security-policy') {
+                throw "Unsafe offline HTML: disallowed <meta http-equiv=`"$val`">."
+            }
+            if ($name -in $blockedAttrs) {
+                throw "Unsafe offline HTML: disallowed attribute $name on <$tag>."
+            }
+            if ($name -in 'src', 'poster') {
+                if ($val -match '&[a-zA-Z0-9#]+;' -or $compact -notmatch $safeDataMedia) {
+                    throw "Unsafe offline HTML: external or non-media $name on <$tag>."
+                }
+            }
+            if ($name -eq 'href') {
+                if ($tag -ne 'a') {
+                    throw "Unsafe offline HTML: href only allowed on <a>, not <$tag>."
+                }
+                # Allowlist only http(s), mailto, fragment, or scheme-less relative paths; reject undecoded HTML5 entities.
+                if ($compact -match '&[a-z0-9#]+;' -or $compact -notmatch '^(?:https?://|mailto:|#|(?![a-z0-9+.-]+:)(?!//))') {
+                    throw "Unsafe offline HTML: disallowed href scheme on <a>."
+                }
+            }
+            if ($name -eq 'style') {
+                $inlineCss = [regex]::Replace($val, '(?s)/\*.*?\*/', '')
+                if ($inlineCss -match $unsafeCss) {
+                    throw "Unsafe offline HTML: external or active CSS in style attribute on <$tag>."
+                }
+            }
+        }
+    }
+}
+
 $lock = [Threading.Mutex]::new($false, 'Local\AAA-DailyReport-Publish')
 $locked = $false
 $temp = Join-Path $desktop ('.aaa-report-' + [guid]::NewGuid() + '.tmp')
@@ -51,6 +130,7 @@ try {
     [IO.File]::Copy($source, $temp)
     if ((Read-ReportDate $temp) -ne $Date) { throw 'Filename and issue date differ.' }
     Assert-DisplayedIssue $temp $issue
+    Assert-OfflineSafeHtml $temp
     if ([IO.File]::Exists($latest)) {
         $oldDate = Read-ReportDate $latest
         if ($oldDate -gt $Date) { throw 'A newer issue is already on the desktop.' }

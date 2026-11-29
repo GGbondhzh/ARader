@@ -10,7 +10,7 @@
 # Every attempt is appended as one JSON line to -Log (default <Dir>/dispatch.jsonl). Keep this file ASCII.
 # Files named in -Check that exist in -Dir before the run are hashed; if the agent changes one, the attempt is
 # 'check-tampered' and dispatch exits 3 without retrying. Exit codes: 0 pass/done, 1 check failed at -MaxEffort,
-# 2 quota stop, 3 check tampered.
+# 2 quota stop, 3 check tampered, 4 agent error (non-zero CLI exit or JSON is_error).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('codex', 'claude', 'agy')] [string] $Agent,
@@ -75,8 +75,11 @@ function Get-AgyUsage {
 
 function Invoke-Agent([string] $level, [string] $text) {
     Push-Location $Dir
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     try {
-        switch ($Agent) {
+        $global:LASTEXITCODE = 0
+        $out = switch ($Agent) {
             'codex' {
                 $exe = (Get-ChildItem "$env:LOCALAPPDATA\OpenAI\Codex\bin\*\codex.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
                 $pre = @(); $net = @()
@@ -93,7 +96,64 @@ function Invoke-Agent([string] $level, [string] $text) {
                 & agy -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
             }
         }
-    } finally { Pop-Location }
+        $code = if ($null -ne $LASTEXITCODE) { [int] $LASTEXITCODE } else { 0 }
+        [pscustomobject]@{ Output = [string] $out; ExitCode = $code }
+    } finally {
+        $ErrorActionPreference = $prevEap
+        Pop-Location
+    }
+}
+
+function Test-JsonErrorObject([string] $AgentName, $Obj) {
+    if ($null -eq $Obj) { return $false }
+    if ($Obj.PSObject.Properties['is_error'] -and $Obj.is_error -eq $true) { return $true }
+    if ($Obj.PSObject.Properties['type'] -and $Obj.type -eq 'error') { return $true }
+    if ($Obj.PSObject.Properties['error'] -and $Obj.error) { return $true }
+    # Real agy JSON replies carry {"status":"SUCCESS",...}; any non-SUCCESS status signals failure.
+    if ($AgentName -eq 'agy' -and $Obj.PSObject.Properties['status'] -and $Obj.status -is [string] -and $Obj.status -ne 'SUCCESS') { return $true }
+    return $false
+}
+
+function Test-AgentJsonError([string] $AgentName, [string] $RawOutput) {
+    if ($AgentName -notin 'claude', 'agy') { return $false }
+    if ([string]::IsNullOrWhiteSpace($RawOutput)) { return $false }
+    try {
+        $whole = $RawOutput.Trim() | ConvertFrom-Json -ErrorAction Stop
+        foreach ($item in @($whole)) { if (Test-JsonErrorObject $AgentName $item) { return $true } }
+        return $false
+    } catch { }
+    # Fallback for diagnostic lines before or between single/multiline JSON objects: scan balanced top-level {...} blocks.
+    $len = $RawOutput.Length
+    $i = 0
+    while ($i -lt $len) {
+        if ($RawOutput[$i] -ne '{') { $i++; continue }
+        $start = $i; $depth = 0; $inStr = $false; $esc = $false; $end = -1
+        for ($j = $i; $j -lt $len; $j++) {
+            $ch = $RawOutput[$j]
+            if ($inStr) {
+                if ($esc) { $esc = $false }
+                elseif ($ch -eq '\') { $esc = $true }
+                elseif ($ch -eq '"') { $inStr = $false }
+            } else {
+                if ($ch -eq '"') { $inStr = $true }
+                elseif ($ch -eq '{') { $depth++ }
+                elseif ($ch -eq '}') {
+                    $depth--
+                    if ($depth -eq 0) { $end = $j; break }
+                }
+            }
+        }
+        if ($end -lt 0) { break }
+        $slice = $RawOutput.Substring($start, $end - $start + 1)
+        try {
+            $obj = $slice | ConvertFrom-Json -ErrorAction Stop
+            if (Test-JsonErrorObject $AgentName $obj) { return $true }
+            $i = $end + 1
+            continue
+        } catch { }
+        $i++
+    }
+    return $false
 }
 
 # The check runs with the caller's rights in the agent's writable -Dir, so an agent could edit check.ps1 into a pass.
@@ -131,7 +191,9 @@ while ($true) {
     }
     $q0 = if ($Agent -eq 'agy') { Get-AgyUsage }
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $out = Invoke-Agent $level $text
+    $inv = Invoke-Agent $level $text
+    $out = $inv.Output
+    $exitCode = $inv.ExitCode
     $sw.Stop()
     # Quota points this attempt cost (agy only; other attempts running at the same time inflate it).
     $cost = $null
@@ -149,6 +211,16 @@ while ($true) {
             [pscustomobject]$row
             exit 3
         }
+    }
+    $jsonError = Test-AgentJsonError $Agent $out
+    if ($exitCode -ne 0 -or $jsonError) {
+        $row = [ordered]@{ agent = $Agent; kind = $Kind; attempt = $attempt; effort = $level; seconds = [math]::Round($sw.Elapsed.TotalSeconds); exit_code = $exitCode; is_error = $jsonError; pass = $false; status = 'agent-error' }
+        if ($cost) { $row.quota = $cost }
+        ($row | ConvertTo-Json -Compress) | Add-Content $Log
+        [pscustomobject]$row
+        exit 4
+    }
+    if ($Check) {
         Push-Location $Dir
         try { $checkOut = (& pwsh -NoProfile -Command $Check 2>&1 | Out-String); $pass = ($LASTEXITCODE -eq 0) } finally { Pop-Location }
     }
