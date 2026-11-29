@@ -66,3 +66,8 @@ tools/douyin/node_modules/
 
 # Personal-agent runtime state (tools/heartbeat.ps1): per-day step checkpoints, tick log, lock, woken-agent logs
 .agent/
+# Krea 2 renders, blind pairs, logs and previews: reproducible from experiments/krea2 job files (fixed seeds)
+experiments/krea2/out/
+experiments/krea2/judge_*/pairs/
+experiments/krea2/*.log
+experiments/krea2/judge_*/*.log
