@@ -4,7 +4,7 @@
 #   Get-AaaPlatform          'windows' | 'mac' | 'linux'; $env:AAA_PLATFORM overrides it so tests can walk the Mac branches on Windows
 #   Get-AaaAgentExe <name>   full path of the claude / codex / agy CLI, or $null
 #   New-AaaDirLink / Get-AaaLinkTarget   junction on Windows, symbolic link elsewhere
-# Mac branches were written without a Mac to run them on; CATALOG.md marks them untested until a Mac run says otherwise.
+# Mac branches were written without a Mac; first real Mac run 2026-12-01, results in CATALOG.md and experiments/cross-platform/RESULT.md.
 
 function Get-AaaPlatform {
     if ($env:AAA_PLATFORM) { return $env:AAA_PLATFORM }

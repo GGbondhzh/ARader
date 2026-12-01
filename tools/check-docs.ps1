@@ -34,7 +34,8 @@ foreach ($doc in $docs) {
     }
 }
 $deps = Join-Path $Root 'DEPENDENCIES.md'
-if (Test-Path -LiteralPath $deps) {
+# DEPENDENCIES.md lists Windows program paths (%LOCALAPPDATA%\...\x.exe); check them only on Windows (2026-12-01).
+if ((Test-Path -LiteralPath $deps) -and ($PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows)) {
     $n = 0
     foreach ($line in [IO.File]::ReadAllLines($deps)) {
         $n++
