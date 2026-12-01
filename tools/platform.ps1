@@ -28,8 +28,14 @@ function Get-AaaAgentExe([string] $Name) {
                     Sort-Object LastWriteTime -Descending | Select-Object -First 1
                 if ($hit) { $candidates += $hit.FullName }
             } elseif ($os -eq 'mac') {
+                # Official script (chatgpt.com/codex/install.sh) links ~/.local/bin/codex, not on launchd's PATH (2026-12-02).
+                $candidates += Join-Path $HOME '.local/bin/codex'
                 $candidates += '/Applications/Codex.app/Contents/Resources/codex'
             }
+        }
+        'agy' {
+            # Official script (antigravity.google/cli/install.sh) installs ~/.local/bin/agy on macOS; brew uses PATH.
+            if ($os -eq 'mac') { $candidates += Join-Path $HOME '.local/bin/agy' }
         }
     }
     foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c } }
