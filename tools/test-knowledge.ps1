@@ -7,6 +7,9 @@ function Check($Name, [bool] $Ok) { "$(if ($Ok) { 'PASS' } else { $script:fail++
 function Add($h) { & $k -Root $root -Add $h }
 function Brief { (& $k -Root $root) -join "`n" }
 function Throws([scriptblock] $b) { try { $null = & $b; $false } catch { $true } }
+# Cross-process checks: Windows PowerShell 5.1 on Windows (also covers 5.1), a separate pwsh elsewhere (2026-12-02 Mac port).
+$child = if ($PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows) { 'powershell.exe' } else { 'pwsh' }
+$childArgs = if ($child -eq 'powershell.exe') { @('-NoProfile', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass') } else { @('-NoProfile', '-InputFormat', 'None') }
 try {
     Check 'empty ledger: brief works and all budget goes to new sources' ((Brief) -match 'ledger: 0' -and @(& $k -Root $root -Plan 5)[0].Slots -eq 5)
     $a = Add @{ url = 'https://arxiv.org/abs/2611.30962'; source = 'HF'; status = 'read'; note = 'x' }
@@ -49,20 +52,20 @@ try {
     Check 'AddJson matches Add in-process' ($jA.key -eq $jB.key -and $jA.source -eq $jB.source -and $jA.status -eq $jB.status -and $jA.changed -eq $jB.changed -and $jA.note -eq $jB.note)
     $jCross = '{"url":"https://json-cross.example/1","source":"Cross","status":"read","note":"from-child"}'
     $jArg = if ($PSVersionTable.PSVersion.Major -lt 7) { $jCross.Replace('"', '\"') } else { $jCross }
-    $null = & powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -File $k -Root $root -AddJson $jArg
-    Check 'AddJson works across powershell.exe -File process' ($LASTEXITCODE -eq 0 -and ((& $k -Root $root -Find 'json-cross.example') -join "`n") -match 'from-child')
+    $null = & $child @childArgs -File $k -Root $root -AddJson $jArg
+    Check 'AddJson works across a separate -File process (powershell.exe on Windows)' ($LASTEXITCODE -eq 0 -and ((& $k -Root $root -Find 'json-cross.example') -join "`n") -match 'from-child')
     Check 'AddJson refuses invalid JSON' (Throws { & $k -Root $root -AddJson '{broken' })
     Check 'AddJson refuses non-object JSON' ((Throws { & $k -Root $root -AddJson '[1,2]' }) -and (Throws { & $k -Root $root -AddJson '"str"' }))
     $jStdin = '{"url":"https://json-stdin.example/1","source":"Stdin","status":"read","note":"via pipe"}'
-    $null = $jStdin | & powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -Command "& '$k' -Root '$root' -AddJson -"
+    $null = $jStdin | & $child @childArgs -Command "& '$k' -Root '$root' -AddJson -"
     Check 'AddJson - reads JSON from stdin across processes' ($LASTEXITCODE -eq 0 -and ((& $k -Root $root -Find 'json-stdin.example') -join "`n") -match 'via pipe')
-    $commaHits = (& powershell.exe -NoProfile -InputFormat None -ExecutionPolicy Bypass -File $k -Root $root -Find 'json-cross.example,json-stdin.example') -join "`n"
-    Check 'Find splits comma-separated terms across powershell -File' ($LASTEXITCODE -eq 0 -and $commaHits -match 'from-child' -and $commaHits -match 'via pipe')
+    $commaHits = (& $child @childArgs -File $k -Root $root -Find 'json-cross.example,json-stdin.example') -join "`n"
+    Check 'Find splits comma-separated terms across a separate -File process' ($LASTEXITCODE -eq 0 -and $commaHits -match 'from-child' -and $commaHits -match 'via pipe')
     New-Item -ItemType Directory -Force "$root/experiments/demo", "$root/runs" | Out-Null
     Set-Content "$root/experiments/demo/RESULT.md" 'UniqueResultToken from experiment conclusion' -Encoding utf8
     Set-Content "$root/runs/2026-11-29.md" ((1..20 | ForEach-Object { "UniqueResultToken run line $_" }) -join "`n") -Encoding utf8
     $expHits = (& $k -Root $root -Find 'UniqueResultToken') -join "`n"
-    Check 'Find searches experiments/*/RESULT.md without being crowded out by runs/' ($expHits -match 'result\s+experiments\\demo\\RESULT\.md:1')
+    Check 'Find searches experiments/*/RESULT.md without being crowded out by runs/' ($expHits -match 'result\s+experiments[\\/]demo[\\/]RESULT\.md:1')
     $beforeLines = @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count
     $dry = & $k -Root $root -AddJson '{"url":"https://dry.example/1","source":"Dry","status":"read","note":"dry"}' -DryRun
     Check 'AddJson -DryRun validates without appending' ($dry.key -eq 'dry.example/1' -and @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count -eq $beforeLines)

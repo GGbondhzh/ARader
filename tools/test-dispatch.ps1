@@ -12,6 +12,9 @@ $work = Join-Path $lab 'work'
 New-Item -ItemType Directory -Force $bin, $work | Out-Null
 
 # Fake agy CLI controlled by FAKE_AGY_MODE so we never call a real model or spend quota.
+# agy.cmd on Windows; an executable sh script with the same behaviour elsewhere (2026-12-02 Mac port).
+$onWindows = $PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows
+if ($onWindows) {
 Set-Content (Join-Path $bin 'agy.cmd') -Encoding ascii -Value @'
 @echo off
 if "%FAKE_AGY_MODE%"=="ok" (
@@ -44,9 +47,30 @@ if "%FAKE_AGY_MODE%"=="tamperfail" (
 )
 exit /b 0
 '@
+} else {
+    $sh = @(
+        '#!/bin/sh'
+        'case "$FAKE_AGY_MODE" in'
+        '  ok) echo ''{"status":"SUCCESS","response":"done"}''; exit 0 ;;'
+        '  nonzero) exit 7 ;;'
+        '  jsonerr) echo ''{"is_error":true,"result":"backend failure"}''; exit 0 ;;'
+        '  agystatuserr) echo ''{"status":"FAILED","response":"quota or model error"}''; exit 0 ;;'
+        '  multilinewarn) echo ''Warning: transient note''; echo ''{''; echo ''  "is_error": true,''; echo ''  "result": "multiline prefixed failure"''; echo ''}''; echo ''{"telemetry":"ok"}''; exit 0 ;;'
+        '  tamperfail) echo tampered > "$FAKE_AGY_TAMPER"; exit 7 ;;'
+        'esac'
+        'exit 0'
+    ) -join "`n"
+    $fake = Join-Path $bin 'agy'
+    [IO.File]::WriteAllText($fake, $sh + "`n")
+    & chmod +x $fake
+}
 
 $oldPath = $env:PATH
-$env:PATH = "$bin;$oldPath"
+$env:PATH = $bin + [IO.Path]::PathSeparator + $oldPath
+# Refuse to run if dispatch.ps1 would pick anything but the fake (a real agy would spend quota with -NoQuotaGuard).
+. (Join-Path $PSScriptRoot 'platform.ps1')
+$resolved = Get-AaaAgentExe agy
+if (!$resolved -or !$resolved.StartsWith($bin)) { $env:PATH = $oldPath; throw "fake agy not first: agy resolves to '$resolved'" }
 $shell = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
 $extra = if ($PSVersionTable.PSVersion.Major -ge 7) { ,('-NoProfile') } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass') }
 
