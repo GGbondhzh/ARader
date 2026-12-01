@@ -71,3 +71,8 @@ experiments/krea2/out/
 experiments/krea2/judge_*/pairs/
 experiments/krea2/*.log
 experiments/krea2/judge_*/*.log
+
+# Feishu reader output: third-party doc content, local only; regenerate with python3 tools/feishu/feishu_export.py export <link>
+tools/feishu/export/
+tools/feishu/obsidian_report.json
+tools/feishu/__pycache__/
