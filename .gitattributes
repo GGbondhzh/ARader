@@ -1,0 +1,3 @@
+# Append-only ledger: when two machines (Windows and Mac) each add lines, keep both sides instead of a conflict.
+# knowledge.ps1 keeps only the latest row per lead key, so a line that ends up on both sides counts once.
+ledger.jsonl merge=union

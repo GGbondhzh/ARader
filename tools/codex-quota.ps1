@@ -7,10 +7,10 @@ param([int] $Min5h = 0, [int] $MinWeek = 0, [string] $FixtureLine)
 $ErrorActionPreference = 'Stop'
 $line = $FixtureLine
 if (!$line) {
-    $exe = Get-ChildItem "$env:LOCALAPPDATA\OpenAI\Codex\bin\*\codex.exe" -ErrorAction SilentlyContinue |
-        Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (!$exe) { throw 'codex.exe not found' }
-    $info = New-Object Diagnostics.ProcessStartInfo $exe.FullName, 'app-server'
+    . (Join-Path $PSScriptRoot 'platform.ps1')
+    $exe = Get-AaaAgentExe codex
+    if (!$exe) { throw 'codex CLI not found' }
+    $info = New-Object Diagnostics.ProcessStartInfo $exe, 'app-server'
     $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true; $info.UseShellExecute = $false
     $p = [Diagnostics.Process]::Start($info)
     try {

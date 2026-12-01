@@ -35,6 +35,10 @@
 - **告诉用户**：做完或卡住时 `./tools/notify.ps1` 弹 Windows 通知（夜里 23 点到 7 点不弹）。
 - **启动预算**：AGENTS.md 不超过 8000 字符，USER.md 不超过 1500 字符，`check-docs.ps1` 检查；超了把细则移到按需读的文件。
 
+## 两台机器
+
+2026-12-01 起项目同时跑在 Windows 和 macOS，经**公开**仓库 `origin`（github.com/zihaohe1206-cloud/AAA）同步：交互会话开工先 `git pull`，收尾提交后 `git push`；心跳仍不推送。仓库公开，USER.md、账本都可见，不提交密钥、登录状态和用户没同意公开的私人内容。平台差异只写进 `tools/platform.ps1`，各能力在哪个平台可用见 [CATALOG](CATALOG.md)「平台可用性」。
+
 ## 每日运行
 
 1. 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/start.ps1`。它检查 PATH 上第一个 `pwsh` 能否启动且版本 ≥7（可能是 agent 私有运行时；要验证公共版本，先把 `AAA_PWSH` 指向公共安装的 pwsh.exe，见 [依赖登记](DEPENDENCIES.md)），并把 `.agents/skills` 里的技能链接给 Claude；报错先处理。之后用 `pwsh` 运行本项目脚本。读 [USER.md](USER.md)。接着运行 `./tools/knowledge.ps1` 看已知、待看、来源权重和本机条件，读 [决策方法](METHOD.md)，再打开 [交接队列](NEXT.md)、[能力与推荐](CATALOG.md) 和最新的 [运行记录](runs/)。按悉尼日期命名当日记录；重跑先读已有内容，接着未完成的步骤做。先检查 Git 工作区，保留同时发生的修改。

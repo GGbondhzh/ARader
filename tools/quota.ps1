@@ -54,7 +54,9 @@ function Read-ProcessStdout([string] $FilePath, [string] $Arguments) {
 if (!$Agent -or $Agent -eq 'claude') {
     try {
         $raw = if ($ClaudeFixture) { $ClaudeFixture } else {
-            $exe = Join-Path $HOME '.local\bin\claude.exe'
+            . (Join-Path $PSScriptRoot 'platform.ps1')
+            $exe = Get-AaaAgentExe claude
+            if (!$exe) { throw 'claude CLI not found' }
             Read-ProcessStdout $exe '-p /usage --output-format json'
         }
         $j = ConvertFrom-LastJson $raw

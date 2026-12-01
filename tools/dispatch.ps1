@@ -40,6 +40,7 @@ New-Item -ItemType Directory -Force $Dir | Out-Null
 $Dir = (Resolve-Path $Dir).Path
 if (!$Log) { $Log = Join-Path $Dir 'dispatch.jsonl' }
 $repo = Split-Path $PSScriptRoot
+. (Join-Path $PSScriptRoot 'platform.ps1')
 
 function Get-StartEffort {
     if ($Effort -ne 'auto') { return $Effort }
@@ -88,7 +89,8 @@ function Invoke-Agent([string] $level, [string] $text) {
         $global:LASTEXITCODE = 0
         $out = switch ($Agent) {
             'codex' {
-                $exe = (Get-ChildItem "$env:LOCALAPPDATA\OpenAI\Codex\bin\*\codex.exe" | Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+                $exe = Get-AaaAgentExe codex
+                if (!$exe) { throw 'codex CLI not found' }
                 $pre = @(); $net = @()
                 if ($Web) { $pre = @('--search'); $net = @('-c', 'sandbox_workspace_write.network_access=true') }
                 $text | & $exe @pre exec -m gpt-6.2-sol -c "model_reasoning_effort=`"$level`"" @net -s workspace-write --skip-git-repo-check -C $Dir - 2>&1 | Out-String
@@ -97,7 +99,9 @@ function Invoke-Agent([string] $level, [string] $text) {
                 # --allowedTools only pre-approves; other tools stay visible. Unattended also passes --tools, so the
                 # session has nothing else: on 2026-11-29 a dontAsk run without it still ran a read-only `git status`.
                 $extra = if ($Unattended) { @('--permission-mode', 'dontAsk', '--tools', $ClaudeTools) } else { @('--permission-mode', 'acceptEdits') }
-                $text | & "$HOME\.local\bin\claude.exe" -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $ClaudeTools 2>&1 | Out-String
+                $claudeExe = Get-AaaAgentExe claude
+                if (!$claudeExe) { throw 'claude CLI not found' }
+                $text | & $claudeExe -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $ClaudeTools 2>&1 | Out-String
             }
             'agy' {
                 & agy -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String

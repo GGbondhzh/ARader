@@ -116,7 +116,7 @@ try {
     # P1-10: dispatch.ps1 actually enforces Claude quota guard (copy dispatch + fake quota into disposable repo)
     $qLab = Join-Path $lab 'qrepo'
     New-Item -ItemType Directory -Force "$qLab/tools" | Out-Null
-    Copy-Item $dispatch "$qLab/tools/dispatch.ps1"
+    Copy-Item $dispatch "$qLab/tools/dispatch.ps1"; Copy-Item (Join-Path $PSScriptRoot 'platform.ps1') "$qLab/tools/"
     Set-Content "$qLab/tools/quota.ps1" -Encoding ascii -Value 'param($Agent, $Min5h, $MinWeek, [switch]$Json) ''{"agent":"claude","5h":5,"week":80,"usable":false}'''
     $l7 = Join-Path $lab 'l7.jsonl'
     $c7Args = @($extra) + @('-File', "$qLab/tools/dispatch.ps1", '-Agent', 'claude', '-Kind', 'judge', '-Prompt', 'hi', '-Dir', $work, '-Log', $l7)
