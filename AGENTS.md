@@ -37,7 +37,7 @@
 
 ## 两台机器
 
-2026-12-01 起项目同时跑在 Windows 和 macOS，经**公开**仓库 `origin`（github.com/zihaohe1206-cloud/AAA）同步：交互会话开工先 `git pull`，收尾提交后 `git push`；心跳仍不推送。仓库公开，USER.md、账本都可见，不提交密钥、登录状态和用户没同意公开的私人内容。平台差异只写进 `tools/platform.ps1`，各能力在哪个平台可用见 [CATALOG](CATALOG.md)「平台可用性」。
+2026-12-01 起项目同时跑在 Windows 和 macOS，经**公开**仓库 `origin`（github.com/zihaohe1206-cloud/AAA）同步：交互会话开工先 `git pull`，收尾提交后 `git push`；心跳每次先 fetch、工作区干净时快进，远端已有当天日报就不再写，但仍不推送。仓库公开，USER.md、账本都可见，不提交密钥、登录状态和用户没同意公开的私人内容。平台差异只写进 `tools/platform.ps1`，各能力在哪个平台可用见 [CATALOG](CATALOG.md)「平台可用性」。
 
 ## 每日运行
 
