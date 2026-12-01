@@ -41,6 +41,7 @@ $Dir = (Resolve-Path $Dir).Path
 if (!$Log) { $Log = Join-Path $Dir 'dispatch.jsonl' }
 $repo = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'platform.ps1')
+$agyExe = Get-AaaAgentExe agy; if (!$agyExe) { $agyExe = 'agy' }   # Mac: official script puts agy in ~/.local/bin, off PATH (2026-12-02)
 
 function Get-StartEffort {
     if ($Effort -ne 'auto') { return $Effort }
@@ -75,7 +76,7 @@ function Test-Quota {
 # (experiments/agy-agent-quota/RESULT.md).
 function Get-AgyUsage {
     try {
-        $j = (& agy -p '/usage' --output-format json 2>$null | Out-String) | ConvertFrom-Json
+        $j = (& $agyExe -p '/usage' --output-format json 2>$null | Out-String) | ConvertFrom-Json
         $b = ($j.command.data.groups | Where-Object name -eq 'Gemini Models').buckets
         [pscustomobject]@{ week = ($b | Where-Object window -eq 'weekly').remaining_fraction; h5 = ($b | Where-Object window -eq '5h').remaining_fraction }
     } catch { $null }
@@ -104,7 +105,7 @@ function Invoke-Agent([string] $level, [string] $text) {
                 $text | & $claudeExe -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $ClaudeTools 2>&1 | Out-String
             }
             'agy' {
-                & agy -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
+                & $agyExe -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
             }
         }
         $code = if ($null -ne $LASTEXITCODE) { [int] $LASTEXITCODE } else { 0 }

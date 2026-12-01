@@ -35,7 +35,8 @@ function Get-AaaAgentExe([string] $Name) {
         }
         'agy' {
             # Official script (antigravity.google/cli/install.sh) installs ~/.local/bin/agy on macOS; brew uses PATH.
-            if ($os -eq 'mac') { $candidates += Join-Path $HOME '.local/bin/agy' }
+            # Only when PATH has none, so a test's fake agy on PATH still wins over the real one.
+            if ($os -eq 'mac' -and !(Get-Command agy -CommandType Application -ErrorAction SilentlyContinue)) { $candidates += Join-Path $HOME '.local/bin/agy' }
         }
     }
     foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c -PathType Leaf)) { return $c } }

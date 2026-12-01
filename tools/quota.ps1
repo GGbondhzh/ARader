@@ -80,7 +80,9 @@ if (!$Agent -or $Agent -eq 'agy') {
     try {
         $raw = if ($AgyUsageFixture) { $AgyUsageFixture } else {
             $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-            try { $global:LASTEXITCODE = 0; $txt = (& agy -p '/usage' --output-format json 2>$null | Out-String); if ($LASTEXITCODE -ne 0) { '' } else { $txt } } finally { $ErrorActionPreference = $prevEap }
+            . (Join-Path $PSScriptRoot 'platform.ps1')
+            $agyExe = Get-AaaAgentExe agy; if (!$agyExe) { $agyExe = 'agy' }   # Mac: ~/.local/bin is off PATH (2026-12-02)
+            try { $global:LASTEXITCODE = 0; $txt = (& $agyExe -p '/usage' --output-format json 2>$null | Out-String); if ($LASTEXITCODE -ne 0) { '' } else { $txt } } finally { $ErrorActionPreference = $prevEap }
         }
         $j = ConvertFrom-LastJson $raw
         $badAgy = ($null -eq $j) -or ($j.PSObject.Properties['status'] -and $j.status -is [string] -and $j.status -ne 'SUCCESS')
