@@ -76,3 +76,6 @@ experiments/krea2/judge_*/*.log
 tools/feishu/export/
 tools/feishu/obsidian_report.json
 tools/feishu/__pycache__/
+
+# travel-planner trial: upstream clones, node_modules, local Amap key config
+experiments/travel-planner/upstream/
