@@ -1,9 +1,12 @@
 # Codex plan quota through its own local app-server. Reads limits only; never reads login files or spends reset credits.
 #   ./tools/codex-quota.ps1                              remaining percent per window
 #   ./tools/codex-quota.ps1 -Min5h 10 -MinWeek 25        exit 1 when either window is below its floor (check before each dispatch)
+#   ./tools/codex-quota.ps1 -Json                        {plan, windows[]} for tools/quota.ps1
+# plan is the reply's planType (plus, pro, free, ...). A free account (2026-12-03, after the user's plan lapsed) has only a
+# 30-day window: it is shown as 'month' and never counted as the weekly window, so a weekly floor makes it unusable.
 # Windows PowerShell 5.1 and 7 (keep ASCII). An unreadable quota is an error, never "enough".
 [CmdletBinding()]
-param([int] $Min5h = 0, [int] $MinWeek = 0, [string] $FixtureLine)
+param([int] $Min5h = 0, [int] $MinWeek = 0, [string] $FixtureLine, [switch] $Json)
 $ErrorActionPreference = 'Stop'
 $line = $FixtureLine
 # The app-server fetches usage from chatgpt.com; that request fails now and then (2026-12-03: 2 of 3 runs on macOS),
@@ -39,21 +42,27 @@ for ($try = 1; !$FixtureLine -and $try -le 3; $try++) {
 if (!$line -and $lastError) { throw "Codex quota could not be read: $lastError" }
 if (!$line) { throw 'Codex quota could not be read' }
 $limits = ($line | ConvertFrom-Json).result.rateLimits
+$plan = if ($limits.planType) { [string]$limits.planType } else { 'unknown' }
 $windows = @($limits.primary, $limits.secondary | Where-Object { $_ })
-if (!$windows) { throw 'Codex quota reply has no windows' }
+if (!$windows) { throw "Codex quota reply has no windows (plan: $plan)" }
+function Get-Kind($mins) { if ($mins -ge 40000) { 'month' } elseif ($mins -ge 10080) { 'week' } else { '5h' } }
 # A floor on a window the reply does not carry is unreadable, not "enough" (2026-11-29 audit lead).
-$hasWeek = @($windows | Where-Object { $_.windowDurationMins -ge 10080 }).Count -gt 0
-$has5h = @($windows | Where-Object { $_.windowDurationMins -lt 10080 }).Count -gt 0
-if ($MinWeek -gt 0 -and !$hasWeek) { throw 'Codex quota reply has no weekly window' }
-if ($Min5h -gt 0 -and !$has5h) { throw 'Codex quota reply has no 5h window' }
+$hasWeek = @($windows | Where-Object { (Get-Kind $_.windowDurationMins) -eq 'week' }).Count -gt 0
+$has5h = @($windows | Where-Object { (Get-Kind $_.windowDurationMins) -eq '5h' }).Count -gt 0
+if ($Json) {
+    [pscustomobject]@{ plan = $plan; windows = @($windows | ForEach-Object { [pscustomobject]@{ window = (Get-Kind $_.windowDurationMins); remaining = 100 - $_.usedPercent } }) } | ConvertTo-Json -Compress -Depth 4
+    exit 0
+}
+if ($MinWeek -gt 0 -and !$hasWeek) { throw "Codex quota reply has no weekly window (plan: $plan)" }
+if ($Min5h -gt 0 -and !$has5h) { throw "Codex quota reply has no 5h window (plan: $plan)" }
 $low = $false
 foreach ($w in $windows) {
-    $week = $w.windowDurationMins -ge 10080
+    $kind = Get-Kind $w.windowDurationMins
     $left = 100 - $w.usedPercent
-    $floor = if ($week) { $MinWeek } else { $Min5h }
+    $floor = switch ($kind) { 'week' { $MinWeek } '5h' { $Min5h } default { 0 } }
     if ($left -lt $floor) { $low = $true }
     [pscustomobject]@{
-        Window = if ($week) { 'week' } else { '5h' }; Remaining = $left; Floor = $floor
+        Window = $kind; Remaining = $left; Floor = $floor; Plan = $plan
         ResetsAt = [DateTimeOffset]::FromUnixTimeSeconds($w.resetsAt).ToLocalTime().ToString('yyyy-MM-dd HH:mm')
     }
 }

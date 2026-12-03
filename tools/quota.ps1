@@ -1,5 +1,7 @@
 # Remaining plan quota for every local agent CLI, in one table. Reads limits only; spends no quota, starts no turn.
-#   ./tools/quota.ps1                      table: agent, window, remaining %, usable
+#   ./tools/quota.ps1                      table: agent, plan, 5h / week remaining %, usable
+# plan: claude from `claude auth status` (subscriptionType), codex from the rate-limit reply (planType), agy has no
+# plan field anywhere it exposes (2026-12-03), so 'unknown'. A codex free plan has no 5h/week window -> not usable.
 #   ./tools/quota.ps1 -Json                same rows as JSON (for scripts)
 #   ./tools/quota.ps1 -Agent claude -Json  query only one agent (used by tools/dispatch.ps1)
 # "usable" = 5h remaining >= -Min5h and week remaining >= -MinWeek (defaults 10 / 25, the free-experiment lines in
@@ -15,6 +17,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $rows = New-Object System.Collections.Generic.List[object]
+$plans = @{}
 function Add-Row($agentName, $window, $remaining) { $rows.Add([pscustomobject]@{ agent = $agentName; window = $window; remaining = $remaining }) }
 
 function ConvertFrom-LastJson([string] $Raw) {
@@ -64,13 +67,24 @@ if (!$Agent -or $Agent -eq 'claude') {
         if (!$badJson -and $j.result -match 'Current session:\s*(\d+)% used') { Add-Row 'claude' '5h' (100 - [int]$Matches[1]) } else { Add-Row 'claude' '5h' $null }
         if (!$badJson -and $j.result -match 'Current week \(all models\):\s*(\d+)% used') { Add-Row 'claude' 'week' (100 - [int]$Matches[1]) } else { Add-Row 'claude' 'week' $null }
     } catch { Add-Row 'claude' '5h' $null; Add-Row 'claude' 'week' $null }
+    $plans['claude'] = 'unknown'
+    if (!$ClaudeFixture) {
+        try {
+            $exe = Get-AaaAgentExe claude
+            $a = ConvertFrom-LastJson (Read-ProcessStdout $exe 'auth status')
+            if ($a -and !$a.loggedIn) { $plans['claude'] = 'logged-out' }
+            elseif ($a -and $a.subscriptionType) { $plans['claude'] = [string]$a.subscriptionType }
+            elseif ($a -and $a.authMethod) { $plans['claude'] = [string]$a.authMethod }
+        } catch { }
+    }
 }
 
 # Codex: tools/codex-quota.ps1 prints "5h <remaining> ..." and "week <remaining> ...".
 if (!$Agent -or $Agent -eq 'codex') {
     try {
-        $t = & (Join-Path $PSScriptRoot 'codex-quota.ps1') | Out-String   # in-process: the Codex sandbox cannot start MSIX pwsh
-        foreach ($w in '5h', 'week') { if ($t -match "(?m)^$w\s+(\d+)") { Add-Row 'codex' $w ([int]$Matches[1]) } else { Add-Row 'codex' $w $null } }
+        $c = (& (Join-Path $PSScriptRoot 'codex-quota.ps1') -Json | Out-String) | ConvertFrom-Json   # in-process: the Codex sandbox cannot start MSIX pwsh
+        $plans['codex'] = [string]$c.plan
+        foreach ($w in '5h', 'week') { $hit = @($c.windows | Where-Object window -eq $w); if ($hit) { Add-Row 'codex' $w ([int]$hit[0].remaining) } else { Add-Row 'codex' $w $null } }
     } catch { Add-Row 'codex' '5h' $null; Add-Row 'codex' 'week' $null }
 }
 
@@ -98,7 +112,8 @@ if (!$Agent -or $Agent -eq 'agy') {
 $out = @(foreach ($g in ($rows | Group-Object agent)) {
     $h = ($g.Group | Where-Object window -eq '5h').remaining
     $w = ($g.Group | Where-Object window -eq 'week').remaining
-    [pscustomobject]@{ agent = $g.Name; '5h' = $h; week = $w; usable = ($null -ne $h -and $null -ne $w -and $h -ge $Min5h -and $w -ge $MinWeek) }
+    $pl = if ($plans.ContainsKey($g.Name)) { $plans[$g.Name] } else { 'unknown' }
+    [pscustomobject]@{ agent = $g.Name; plan = $pl; '5h' = $h; week = $w; usable = ($null -ne $h -and $null -ne $w -and $h -ge $Min5h -and $w -ge $MinWeek) }
 })
 if ($Json) {
     if ($Agent -and $out.Count -eq 1) { $out[0] | ConvertTo-Json -Compress }
