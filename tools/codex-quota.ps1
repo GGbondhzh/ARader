@@ -6,7 +6,11 @@
 param([int] $Min5h = 0, [int] $MinWeek = 0, [string] $FixtureLine)
 $ErrorActionPreference = 'Stop'
 $line = $FixtureLine
-if (!$line) {
+# The app-server fetches usage from chatgpt.com; that request fails now and then (2026-12-03: 2 of 3 runs on macOS),
+# so retry up to 3 times. An error reply is still unreadable, never "enough".
+$lastError = $null
+for ($try = 1; !$FixtureLine -and $try -le 3; $try++) {
+    $line = $null
     . (Join-Path $PSScriptRoot 'platform.ps1')
     $exe = Get-AaaAgentExe codex
     if (!$exe) { throw 'codex CLI not found' }
@@ -28,7 +32,11 @@ if (!$line) {
             $read = $p.StandardOutput.ReadLineAsync()
         }
     } finally { if (!$p.HasExited) { $p.Kill() } }
+    if ($line -and ($line | ConvertFrom-Json).error) { $lastError = ($line | ConvertFrom-Json).error.message; $line = $null }
+    if ($line) { break }
+    Start-Sleep -Seconds 3
 }
+if (!$line -and $lastError) { throw "Codex quota could not be read: $lastError" }
 if (!$line) { throw 'Codex quota could not be read' }
 $limits = ($line | ConvertFrom-Json).result.rateLimits
 $windows = @($limits.primary, $limits.secondary | Where-Object { $_ })
