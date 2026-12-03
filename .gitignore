@@ -79,3 +79,6 @@ tools/feishu/__pycache__/
 
 # travel-planner trial: upstream clones, node_modules, local Amap key config
 experiments/travel-planner/upstream/
+
+# personal trip outputs (not public)
+experiments/travel-planner/travel_plan/
