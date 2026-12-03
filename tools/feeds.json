@@ -1,0 +1,13 @@
+[
+  { "name": "Claude Code Releases", "kind": "official_release", "url": "https://github.com/anthropics/claude-code/releases.atom" },
+  { "name": "OpenAI Codex Releases", "kind": "official_release", "url": "https://github.com/openai/codex/releases.atom" },
+  { "name": "Antigravity CLI Releases", "kind": "official_release", "url": "https://github.com/google-antigravity/antigravity-cli/releases.atom" },
+  { "name": "Pi Coding Agent Releases", "kind": "official_release", "url": "https://github.com/badlogic/pi-mono/releases.atom" },
+  { "name": "OpenAI News", "kind": "official_blog", "url": "https://openai.com/news/rss.xml" },
+  { "name": "Google DeepMind Blog", "kind": "official_blog", "url": "https://deepmind.google/blog/rss.xml" },
+  { "name": "Simon Willison Weblog", "kind": "eng_blog", "url": "https://simonwillison.net/atom/everything/" },
+  { "name": "Armin Ronacher", "kind": "eng_blog", "url": "https://lucumr.pocoo.org/feed.atom" },
+  { "name": "Mitchell Hashimoto", "kind": "eng_blog", "url": "https://mitchellh.com/feed.xml" },
+  { "name": "Anthropic Engineering (Mirror)", "kind": "official_blog", "url": "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_engineering.xml" },
+  { "name": "Anthropic News (Mirror)", "kind": "official_blog", "url": "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml" }
+]

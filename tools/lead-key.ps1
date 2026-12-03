@@ -8,6 +8,11 @@ function Get-LeadKey([string] $Url) {
     $path = $u.AbsolutePath
     # Match on the parsed host and path only, so a redirect parameter cannot impersonate a paper or repo.
     if ($hostName -in 'arxiv.org', 'huggingface.co' -and $path -match '^/(?:abs|pdf|html|papers)/(\d{4}\.\d{4,5})') { return "paper:$($Matches[1])" }
+    # Distinguish GitHub release tags (including tags with '/' or URL encoding) from repo keys so new releases on known tools stay unseen.
+    if ($hostName -eq 'github.com' -and $path -match '^/([^/]+)/([^/]+)/releases/tag/(.+?)/?$') {
+        $tag = [uri]::UnescapeDataString($Matches[3]).TrimEnd('/')
+        return "gh-rel:$($Matches[1])/$($Matches[2] -replace '\.git$')@$tag".ToLowerInvariant()
+    }
     if ($hostName -eq 'github.com' -and $path -match '^/([^/]+)/([^/]+)') { return "gh:$($Matches[1])/$($Matches[2] -replace '\.git$')".ToLowerInvariant() }
     if ($hostName -match '(^|\.)reddit\.com$' -and $path -match '^/r/[^/]+/comments/([a-z0-9]+)') { return "reddit:$($Matches[1])".ToLowerInvariant() }
     if ($hostName -match '(^|\.)youtube\.com$' -and $u.Query -match '[?&]v=([\w-]{11})') { return "youtube:$($Matches[1])" }   # ids are case-sensitive

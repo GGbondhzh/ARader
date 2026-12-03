@@ -15,7 +15,7 @@ param(
     # Titles matching this get +2, others -2 (empty string turns it off). Added after the head-to-head showed
     # off-topic Show HN repos (budget apps, games) filling the top 12. Expanded 2026-11-29 after blind A/B on 4 shard
     # sets (Claude 7:3, Codex 8:3, 0 false positives across 354 leads). Keep ASCII (\uXXXX for Chinese).
-    [string] $Topic = '(?i)(?<![a-z0-9])(ai|llms?|gpt|chatgpt|openai|anthropic|deepseek|agents?|agentic|claude|codex|copilot|cursor|windsurf|antigravity|kiro|mcp|skills?|prompts?|rag|tokens?|inference|models?|gemini|qwen\d*(?:vl|coder|math|omni)?|llama\d*|whisper|ollama|vibe[- ]?cod\w*|coding assistant|opencode|mistral|(?:claude[- ]?)?(?:opus|sonnet|haiku)[- ]?\d|claude[- ]?(?:opus|sonnet|haiku)|kimi|diffusion|(?-i:LoRA)|lora[- ]?(?:train\w*|adapter\w*|fine[- ]?tun\w*)|comfyui|flux(?:\.\d+|\d+|[- ]?(?:\d+|dev|schnell|pro|kontext|klein))|krea|image[- ]?(?:gen\w*|edit\w*)|video[- ]?gen\w*|fine[- ]?tun\w*|quantiz\w*|gguf|vllm|sglang|evals?)(?![a-z0-9])|\u6A21\u578B|\u667A\u80FD\u4F53|\u63D0\u793A\u8BCD|\u7F16\u7A0B|\u6587\u751F\u56FE|\u56FE\u751F\u56FE|\u751F\u56FE(?:\u6A21\u578B|\u5DE5\u5177)|\u89C6\u9891\u751F\u6210',   # Chinese terms escaped: 5.1 reads BOM-less files as ANSI
+    [string] $Topic = '(?i)(?<![a-z0-9])(ai|llms?|gpt|chatgpt|openai|anthropic|deepseek|agents?|agentic|claude|codex|copilot|cursor|windsurf|antigravity|agy|kiro|mcp|skills?|prompts?|rag|tokens?|inference|models?|gemini|qwen\d*(?:vl|coder|math|omni)?|llama\d*|whisper|ollama|vibe[- ]?cod\w*|coding assistant|opencode|mistral|(?:claude[- ]?)?(?:opus|sonnet|haiku)[- ]?\d|claude[- ]?(?:opus|sonnet|haiku)|kimi|diffusion|(?-i:LoRA)|lora[- ]?(?:train\w*|adapter\w*|fine[- ]?tun\w*)|comfyui|flux(?:\.\d+|\d+|[- ]?(?:\d+|dev|schnell|pro|kontext|klein))|krea|image[- ]?(?:gen\w*|edit\w*)|video[- ]?gen\w*|fine[- ]?tun\w*|quantiz\w*|gguf|vllm|sglang|evals?)(?![a-z0-9])|\u6A21\u578B|\u667A\u80FD\u4F53|\u63D0\u793A\u8BCD|\u7F16\u7A0B|\u6587\u751F\u56FE|\u56FE\u751F\u56FE|\u751F\u56FE(?:\u6A21\u578B|\u5DE5\u5177)|\u89C6\u9891\u751F\u6210',   # Chinese terms escaped: 5.1 reads BOM-less files as ANSI
     [string] $Feedback = (Join-Path $PSScriptRoot '../feedback.jsonl')
 )
 $ErrorActionPreference = 'Stop'
@@ -31,7 +31,7 @@ function Read-Json([string] $Text) { if ($dateKind) { $Text | ConvertFrom-Json -
 
 $news = '(^|\.)((techcrunch|theverge|bloomberg|reuters|wsj|nytimes|ft|cnbc|businessinsider|zdnet|theregister|arstechnica|wired|forbes|axios|venturebeat|siliconangle|infoq|404media|engadget|fortune|economist|bbc|theguardian|youtube|twitter|linkedin)\.[a-z]{2,}(\.[a-z]{2,})?|spectrum\.ieee\.org|x\.com)$'
 $code = '(^|\.)(github\.com|gitlab\.com|codeberg\.org|huggingface\.co|arxiv\.org|sr\.ht)$'   # whole-label match: linux.com is not x.com
-$discussion = '(^|\.)(news\.ycombinator\.com|v2ex\.com|reddit\.com|redd\.it)$'
+$discussion = '(^|\.)(news\.ycombinator\.com|v2ex\.com|reddit\.com|redd\.it|lobste\.rs)$'
 function Get-IdentityKey([string] $Link) {
     if (!$Link) { return }
     try {
@@ -114,14 +114,26 @@ $merged = foreach ($sighting in $sightings) {
     if ($time -is [datetime]) { $time = $time.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
     $row = $group.Row
     $isNew = !$row
+    $snip = if ($lead.PSObject.Properties['Snippet'] -and $lead.Snippet) { [string]$lead.Snippet } else { '' }
     if ($isNew) {
+        $isKnown = [bool]($group.Keys | Where-Object { $known.Contains($_) } | Select-Object -First 1)
+        $knownRepoUpdate = $false
+        if (!$isKnown) {
+            foreach ($k in $group.Keys) {
+                if ($k -match '^gh-rel:([^/@#]+/[^/@#]+)@') {
+                    if ($known.Contains("gh:$($Matches[1])")) { $knownRepoUpdate = $true; break }
+                }
+            }
+        }
         $row = [pscustomobject]@{
-            Key = $sighting.Key; Known = [bool]($group.Keys | Where-Object { $known.Contains($_) } | Select-Object -First 1)
+            Key = $sighting.Key; Known = $isKnown; KnownRepoUpdate = $knownRepoUpdate
             TimeUtc = $time; Title = $lead.Title; Url = $lead.Url; Project = $null; Sources = @($lead.Source)
+            Snippet = $snip
         }
         $group.Row = $row
     } else {
         if ($lead.Source -notin $row.Sources) { $row.Sources += $lead.Source }
+        if ($snip.Length -gt ([string]$row.Snippet).Length) { $row.Snippet = $snip }
         if ($time -gt $row.TimeUtc) {
             $row.TimeUtc = $time
             $row.Title = $lead.Title
@@ -155,6 +167,13 @@ foreach ($row in $merged) {
         if ($feedbackState.Keys.ContainsKey($key) -and $feedbackState.Keys[$key].verdict -eq 'unwanted') {
             $adjustment = -10
             break
+        }
+        if ($key -match '^gh-rel:([^/@#]+/[^/@#]+)@') {
+            $parentKey = "gh:$($Matches[1])"
+            if ($feedbackState.Keys.ContainsKey($parentKey) -and $feedbackState.Keys[$parentKey].verdict -eq 'unwanted') {
+                $adjustment = -10
+                break
+            }
         }
     }
     $score += $adjustment

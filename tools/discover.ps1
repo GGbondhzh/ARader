@@ -39,6 +39,14 @@ param(
     [string[]] $GitHubTrendingSince = @('daily','weekly','monthly'),
     [switch] $SkillsTrending,
     [switch] $Trendshift,
+    # Open-ended wide-recall switches (2026-12-04 open-discovery experiment; no hardcoded product keywords).
+    [switch] $HNBroad,
+    [int] $HNBroadMinPoints = 5,
+    [switch] $Lobsters,
+    [switch] $Feeds,
+    [string] $FeedsFile = (Join-Path $PSScriptRoot 'feeds.json'),
+    [switch] $V2EXWide,
+    [switch] $RedditWide,
     [string[]] $Sources = @()
 )
 
@@ -146,19 +154,48 @@ function ConvertFrom-TrendshiftHtml([string] $Html) {
     $rows | Sort-Object Rank
 }
 
-function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project) {
+function Clean-Snippet([string] $Text, [int] $MaxLen = 350) {
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    $s = ($Text -replace '<[^>]+>', ' ')
+    $s = [Net.WebUtility]::HtmlDecode($s) -replace '\s+', ' '
+    $s = $s.Trim()
+    if ($s.Length -gt $MaxLen) {
+        $cut = $MaxLen
+        if ($cut -gt 0 -and [char]::IsHighSurrogate($s[$cut - 1])) { $cut-- }
+        $s = $s.Substring(0, $cut) + '...'
+    }
+    $s
+}
+
+function Parse-FeedDate([string] $Raw) {
+    if ([string]::IsNullOrWhiteSpace($Raw)) { return $null }
+    $s = $Raw.Trim()
+    $tzMap = @{
+        'EST' = '-0500'; 'EDT' = '-0400'; 'CST' = '-0600'; 'CDT' = '-0500'
+        'MST' = '-0700'; 'MDT' = '-0600'; 'PST' = '-0800'; 'PDT' = '-0700'
+        'GMT' = '+0000'; 'UTC' = '+0000'; 'UT'  = '+0000'
+    }
+    if ($s -match '\s+([A-Z]{2,3})$' -and $tzMap.ContainsKey($Matches[1])) {
+        $s = $s.Substring(0, $s.Length - $Matches[1].Length) + $tzMap[$Matches[1]]
+    }
+    try { return [DateTimeOffset]::Parse($s, [cultureinfo]::InvariantCulture) } catch { return $null }
+}
+
+function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project, [string] $Snippet = '') {
     if ($Time -ge $start -and $Time -lt $end -and $Title -and $Url) {
         $format = 'yyyy-MM-ddTHH:mm:ssZ'
         if ($Source -in $snapshotSources -and [DateTimeOffset]::FromUnixTimeSeconds($Time.ToUnixTimeSeconds()) -lt $start) {
             $format = 'yyyy-MM-ddTHH:mm:ss.fffffffZ'
         }
-        [pscustomobject]@{
+        $obj = [pscustomobject]@{
             Source = $Source
             TimeUtc = $Time.UtcDateTime.ToString($format)
             Title = $Title
             Url = $Url
             Project = $Project
         }
+        if ($Snippet) { $obj | Add-Member -NotePropertyName Snippet -NotePropertyValue $Snippet }
+        $obj
     }
 }
 
@@ -197,21 +234,27 @@ $sourceMap = @{
     'skillstrending'     = 'skills.sh Trending'
     'skills.sh'          = 'skills.sh Trending'
     'trendshift'         = 'Trendshift'
+    'hn broad'           = 'HN Broad'
+    'hn-broad'           = 'HN Broad'
+    'hnbroad'            = 'HN Broad'
+    'lobsters'           = 'Lobsters'
+    'feeds'              = 'Feeds'
+    'rss'                = 'Feeds'
 }
 if ($PSBoundParameters.ContainsKey('Sources')) {
-    if ($HNStories -or $Reddit -or $YouTube -or $GitHubTrending -or $SkillsTrending -or $Trendshift) {
-        throw 'Do not combine -Sources with source switches (-HNStories, -Reddit, -YouTube, -GitHubTrending, -SkillsTrending, -Trendshift).'
+    if ($HNStories -or $Reddit -or $YouTube -or $GitHubTrending -or $SkillsTrending -or $Trendshift -or $HNBroad -or $Lobsters -or $Feeds) {
+        throw 'Do not combine -Sources with source switches (-HNStories, -Reddit, -YouTube, -GitHubTrending, -SkillsTrending, -Trendshift, -HNBroad, -Lobsters, -Feeds).'
     }
     $requested = @($Sources | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     if (!$requested.Count) {
-        throw 'Sources is empty; give one or more of: Show HN, HF Daily Papers, V2EX, HN, Reddit, YouTube, GitHub Trending, skills.sh Trending, Trendshift.'
+        throw 'Sources is empty; give one or more of: Show HN, HF Daily Papers, V2EX, HN, HN Broad, Reddit, YouTube, Lobsters, Feeds, GitHub Trending, skills.sh Trending, Trendshift.'
     }
     $selectedList = [Collections.Generic.List[string]]::new()
     $seenSources = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($token in $requested) {
         $key = ($token.ToLowerInvariant() -replace '\s+', ' ')
         if (!$sourceMap.ContainsKey($key)) {
-            throw "Unknown source '$token'. Valid sources: Show HN, HF Daily Papers, V2EX, HN, Reddit, YouTube, GitHub Trending, skills.sh Trending, Trendshift."
+            throw "Unknown source '$token'. Valid sources: Show HN, HF Daily Papers, V2EX, HN, HN Broad, Reddit, YouTube, Lobsters, Feeds, GitHub Trending, skills.sh Trending, Trendshift."
         }
         $canonical = $sourceMap[$key]
         if ($seenSources.Add($canonical)) { $selectedList.Add($canonical) }
@@ -220,8 +263,11 @@ if ($PSBoundParameters.ContainsKey('Sources')) {
 } else {
     $selectedSources = @('Show HN', 'HF Daily Papers', 'V2EX')
     if ($HNStories) { $selectedSources += 'HN' }
-    if ($Reddit) { $selectedSources += 'Reddit' }
+    if ($HNBroad) { $selectedSources += 'HN Broad' }
+    if ($Reddit -or $RedditWide) { $selectedSources += 'Reddit' }
     if ($YouTube) { $selectedSources += 'YouTube' }
+    if ($Lobsters) { $selectedSources += 'Lobsters' }
+    if ($Feeds) { $selectedSources += 'Feeds' }
     if ($GitHubTrending) { $selectedSources += 'GitHub Trending' }
     if ($SkillsTrending) { $selectedSources += 'skills.sh Trending' }
     if ($Trendshift) { $selectedSources += 'Trendshift' }
@@ -251,11 +297,127 @@ foreach ($source in $selectedSources) {
                 }
             }
             'V2EX' {
-                $topics = Read-Feed 'https://www.v2ex.com/api/topics/show.json?node_name=create'
-                foreach ($topic in $topics) {
-                    $time = [DateTimeOffset]::FromUnixTimeSeconds($topic.created)
-                    New-Lead $source $time $topic.title $topic.url $null
+                $v2Endpoints = if ($V2EXWide) {
+                    @(
+                        'https://www.v2ex.com/api/topics/show.json?node_name=create',
+                        'https://www.v2ex.com/api/topics/latest.json',
+                        'https://www.v2ex.com/api/topics/show.json?node_name=programmer'
+                    )
+                } else {
+                    @('https://www.v2ex.com/api/topics/show.json?node_name=create')
                 }
+                $v2Seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                foreach ($ep in $v2Endpoints) {
+                    try { $topics = Read-Feed $ep } catch {
+                        if (!$V2EXWide) { throw }
+                        Write-Warning "$source $ep failed: $($_.Exception.Message)"; $partFail++; continue
+                    }
+                    $partOk++
+                    foreach ($topic in $topics) {
+                        if (!$topic.url -or !$v2Seen.Add([string]$topic.url)) { continue }
+                        $time = [DateTimeOffset]::FromUnixTimeSeconds($topic.created)
+                        $snip = if ($topic.PSObject.Properties['content']) { Clean-Snippet ([string]$topic.content) 300 } else { '' }
+                        New-Lead $source $time $topic.title $topic.url $null $snip
+                    }
+                }
+            }
+            'HN Broad' {
+                $filter = "created_at_i>=$($start.ToUnixTimeSeconds()),created_at_i<$($end.ToUnixTimeSeconds() + 1),points>=$HNBroadMinPoints"
+                $uri = 'https://hn.algolia.com/api/v1/search_by_date?tags=story&hitsPerPage=120&numericFilters=' + [uri]::EscapeDataString($filter)
+                $pages = 1
+                $seenBroad = @{}
+                for ($page = 0; $page -lt $pages -and $page -lt $HNPageBudget; $page++) {
+                    try { $result = Read-Feed "$uri&page=$page" } catch {
+                        $partFail++
+                        Write-Warning "$source page $page failed: $($_.Exception.Message)"
+                        continue
+                    }
+                    $partOk++
+                    if ($result.PSObject.Properties['nbPages'] -and $result.nbPages) { $pages = [int]$result.nbPages }
+                    foreach ($item in $result.hits) {
+                        if ($seenBroad[$item.objectID]) { continue }
+                        $seenBroad[$item.objectID] = 1
+                        $time = [DateTimeOffset]::FromUnixTimeSeconds($item.created_at_i)
+                        $snip = if ($item.PSObject.Properties['story_text']) { Clean-Snippet ([string]$item.story_text) 300 } else { '' }
+                        New-Lead $source $time "$($item.title) [$($item.points)]" "https://news.ycombinator.com/item?id=$($item.objectID)" $item.url $snip
+                    }
+                }
+                if ($pages -gt $HNPageBudget) {
+                    Write-Warning "$source coverage reached page budget $HNPageBudget of $pages available pages."
+                }
+            }
+            'Lobsters' {
+                $items = Read-Feed 'https://lobste.rs/t/ai.json'
+                foreach ($it in $items) {
+                    if (!$it.created_at -or !$it.comments_url) { continue }
+                    $time = [DateTimeOffset]$it.created_at
+                    $ext = if ($it.url -and $it.url -ne $it.comments_url) { $it.url } else { $null }
+                    $snip = if ($it.PSObject.Properties['description_plain']) { Clean-Snippet ([string]$it.description_plain) 300 } else { '' }
+                    New-Lead $source $time "$($it.title) [$($it.score)]" $it.comments_url $ext $snip
+                }
+            }
+            'Feeds' {
+                if (!(Test-Path -LiteralPath $FeedsFile)) { throw "FeedsFile not found: $FeedsFile" }
+                $feedList = @(ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($FeedsFile, [Text.Encoding]::UTF8)))
+                $xmlSettings = New-Object Xml.XmlReaderSettings
+                $xmlSettings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+                $xmlSettings.XmlResolver = $null
+                foreach ($f in $feedList) {
+                    if (!$f.url -or !$f.name) { continue }
+                    try {
+                        $resp = Invoke-WebRequest -Uri $f.url -TimeoutSec 15 -UseBasicParsing -UserAgent 'AAA-Discovery/1.0'
+                        $reader = [IO.StreamReader]::new($resp.RawContentStream, [Text.Encoding]::UTF8)
+                        try { $xmlText = $reader.ReadToEnd() } finally { $reader.Dispose() }
+                        $sr = New-Object IO.StringReader($xmlText)
+                        $xr = [Xml.XmlReader]::Create($sr, $xmlSettings)
+                        $xmlDoc = New-Object Xml.XmlDocument
+                        try { $xmlDoc.Load($xr) } finally { $xr.Dispose(); $sr.Dispose() }
+                    } catch {
+                        Write-Warning "$source '$($f.name)' failed: $($_.Exception.Message)"
+                        $partFail++
+                        continue
+                    }
+                    $partOk++
+                    $ns = New-Object Xml.XmlNamespaceManager($xmlDoc.NameTable)
+                    $ns.AddNamespace('atom', 'http://www.w3.org/2005/Atom')
+                    $entries = $xmlDoc.SelectNodes('//atom:entry', $ns)
+                    if ($entries -and $entries.Count -gt 0) {
+                        foreach ($e in $entries) {
+                            $tNode = $e.SelectSingleNode('atom:title', $ns)
+                            $lNode = $e.SelectSingleNode('atom:link[@rel="alternate"]', $ns)
+                            if (!$lNode) { $lNode = $e.SelectSingleNode('atom:link', $ns) }
+                            # Prefer published over updated so minor edits to old posts/releases do not resurface as new leads.
+                            $dNode = $e.SelectSingleNode('atom:published', $ns)
+                            if (!$dNode) { $dNode = $e.SelectSingleNode('atom:updated', $ns) }
+                            if (!$tNode -or !$lNode -or !$dNode) { continue }
+                            $link = $lNode.GetAttribute('href')
+                            if (!$link) { continue }
+                            $time = Parse-FeedDate $dNode.InnerText
+                            if ($null -eq $time) { continue }
+                            $sNode = $e.SelectSingleNode('atom:summary', $ns)
+                            if (!$sNode) { $sNode = $e.SelectSingleNode('atom:content', $ns) }
+                            $snip = if ($sNode) { Clean-Snippet $sNode.InnerText 350 } else { '' }
+                            New-Lead $source $time "[$($f.name)] $($tNode.InnerText.Trim())" $link.Trim() $link.Trim() $snip
+                        }
+                    } else {
+                        foreach ($item in $xmlDoc.SelectNodes('//item')) {
+                            $tNode = $item.SelectSingleNode('title')
+                            $lNode = $item.SelectSingleNode('link')
+                            $dNode = $item.SelectSingleNode('pubDate')
+                            if (!$tNode -or !$lNode -or !$dNode) { continue }
+                            $titleText = $tNode.InnerText.Trim()
+                            $linkText = $lNode.InnerText.Trim()
+                            if (!$titleText -or !$linkText) { continue }
+                            $time = Parse-FeedDate $dNode.InnerText
+                            if ($null -eq $time) { continue }
+                            $descNode = $item.SelectSingleNode('description')
+                            $snip = if ($descNode) { Clean-Snippet $descNode.InnerText 350 } else { '' }
+                            New-Lead $source $time "[$($f.name)] $titleText" $linkText $linkText $snip
+                        }
+                    }
+                }
+                # Individual external blogs in feeds.json are best-effort: keep complete=true as long as at least one feed succeeded.
+                if ($partOk -gt 0 -and $partFail -gt 0) { $partFail = 0 }
             }
             'HN' {
                 $filter = "created_at_i>=$($start.ToUnixTimeSeconds()),created_at_i<$($end.ToUnixTimeSeconds() + 1),points>=3"
@@ -287,26 +449,51 @@ foreach ($source in $selectedSources) {
                 }
             }
             'Reddit' {
-                # Each subreddit gets an equal share, filled by upvotes, not recency: r/ClaudeAI posts ~370 a day, so a
-                # newest-first cap covered one day of a 7-day window, and its memes outvoted r/LocalLLaMA releases
-                # (2026-11-27: GigaChat 4 was #12 of 700 by upvotes, outside the newest 84).
-                $subs = @($Subreddit -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+                # Each subreddit gets an equal share. With -RedditWide, keep both top-score and substantive text/link posts
+                # (2026-11-27 reddit-weight and 2026-12-04 open-discovery showed hands-on experience posts often have low upvotes).
+                $subInput = if ($RedditWide -and !$PSBoundParameters.ContainsKey('Subreddit')) {
+                    @('LocalLLaMA', 'ClaudeAI', 'ChatGPTCoding', 'ClaudeCode', 'AI_Agents', 'GoogleGeminiAI')
+                } else { $Subreddit }
+                $winDays = [int][math]::Max(1, [math]::Ceiling(($end - $start).TotalDays))
+                $subs = @($subInput -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
                 $share = [math]::Max(1, [math]::Floor($take / $subs.Count))
+                $maxPages = if ($RedditWide) { [math]::Min(20, 4 * $winDays) } else { 20 }
+                $topVoteShare = 5 * $winDays
+                $substantiveShare = 8 * $winDays
                 foreach ($sr in $subs) {
                     $before = $end.ToUnixTimeSeconds() + 1
                     $mine = [Collections.Generic.List[object]]::new()
-                    for ($page = 0; $page -lt 20; $page++) {
+                    for ($page = 0; $page -lt $maxPages; $page++) {
                         Start-Sleep -Seconds 1
-                        $uri = "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=$sr&after=$($start.ToUnixTimeSeconds())&before=$before&limit=100&sort=desc&fields=id,title,url,created_utc,score,num_comments"
+                        $uri = "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=$sr&after=$($start.ToUnixTimeSeconds())&before=$before&limit=100&sort=desc&fields=id,title,selftext,url,created_utc,score,num_comments"
                         try { $posts = @((Read-Feed $uri).data) } catch { Write-Warning "$source r/$sr page $page failed: $($_.Exception.Message)"; $partFail++; break }; $partOk++
                         foreach ($p in $posts) { if ($p) { $mine.Add($p) } }
                         if ($posts.Count -lt 100) { break }
                         $before = [long]$posts[-1].created_utc
                     }
-                    foreach ($p in @($mine | Sort-Object { [int]$_.score } -Descending | Select-Object -First $share)) {
+                    $selectedPosts = if ($RedditWide) {
+                        $seenPid = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                        $hybrid = [Collections.Generic.List[object]]::new()
+                        foreach ($p in @($mine | Sort-Object { [int]$_.score } -Descending | Select-Object -First $topVoteShare)) {
+                            if ($seenPid.Add([string]$p.id)) { $hybrid.Add($p) }
+                        }
+                        foreach ($p in @($mine | Where-Object {
+                            !$seenPid.Contains([string]$_.id) -and (
+                                ($_.selftext -and ([string]$_.selftext).Trim().Length -ge 200) -or
+                                ($_.url -and $_.url -notmatch '^https?://([a-z]+\.)?(reddit\.com|redd\.it)/')
+                            )
+                        } | Select-Object -First $substantiveShare)) {
+                            if ($seenPid.Add([string]$p.id)) { $hybrid.Add($p) }
+                        }
+                        @($hybrid)
+                    } else {
+                        @($mine | Sort-Object { [int]$_.score } -Descending | Select-Object -First $share)
+                    }
+                    foreach ($p in $selectedPosts) {
                         $permalink = "https://www.reddit.com/r/$sr/comments/$($p.id)/"  # permalink is not a valid archive field
                         $external = if ($p.url -and $p.url -notmatch '^https?://([a-z]+\.)?(reddit\.com|redd\.it)/') { $p.url }
-                        New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds([long]$p.created_utc)) "$($p.title) [r/$sr $($p.score)]" $permalink $external
+                        $snip = if ($p.PSObject.Properties['selftext']) { Clean-Snippet ([string]$p.selftext) 380 } else { '' }
+                        New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds([long]$p.created_utc)) "$($p.title) [r/$sr $($p.score)]" $permalink $external $snip
                     }
                 }
             }
@@ -424,6 +611,7 @@ foreach ($source in $selectedSources) {
                         New-Lead $source ([DateTimeOffset]::FromUnixTimeSeconds([long]$ts)) "$title ($ch)" "https://www.youtube.com/watch?v=$id" $null
                     }
                 }
+                $global:LASTEXITCODE = 0
                 $ErrorActionPreference = 'Stop'
             }
         }
@@ -431,11 +619,16 @@ foreach ($source in $selectedSources) {
         $picked = @(if ($leads) {
             $sorted = if ($source -in $snapshotSources) { @($leads) }
                 else { @([Linq.Enumerable]::OrderByDescending([object[]] $leads, $byTime)) }
-            if ($terms) {
-                $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($take * 2 / 3)))
-                $rest = @($sorted | Where-Object { $_ -notin $match } | Select-Object -First ($take - $match.Count))
+            # Open-ended feeds (HN Broad, Lobsters, Feeds, V2EXWide, RedditWide) keep a wider pool without keyword prefix truncation.
+            $isWideSource = ($source -in 'HN Broad', 'Lobsters', 'Feeds') -or ($source -eq 'V2EX' -and $V2EXWide) -or ($source -eq 'Reddit' -and $RedditWide)
+            $cap = if ($source -eq 'Reddit' -and $RedditWide) { [math]::Max($take, $sorted.Count) }
+                   elseif ($isWideSource) { [math]::Max($take, 60) }
+                   else { $take }
+            if ($terms -and !$isWideSource) {
+                $match = @($sorted | Where-Object Title -match $wanted | Select-Object -First ([math]::Floor($cap * 2 / 3)))
+                $rest = @($sorted | Where-Object { $_ -notin $match } | Select-Object -First ($cap - $match.Count))
                 $sorted | Where-Object { $_ -in $match -or $_ -in $rest }
-            } else { $sorted | Select-Object -First $take }
+            } else { $sorted | Select-Object -First $cap }
         })
         if ($OutDir) {
             if (!(Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Force -Path $OutDir | Out-Null }
@@ -466,6 +659,7 @@ foreach ($source in $selectedSources) {
         $successfulFeeds++
         if ($partFail -gt 0) { $partialSources.Add($source) } else { $succeededSources.Add($source) }
     } catch {
+        $global:LASTEXITCODE = 0
         $failedSources.Add($source)
         Write-Warning "$source unavailable: $($_.Exception.Message)"
     }
@@ -519,3 +713,5 @@ if ($OutDir) {
     Move-Item -LiteralPath "$summaryPath.partial" -Destination $summaryPath -Force
 }
 if (!$successfulFeeds) { throw 'All feeds failed. Retry or open the source sites directly.' }
+# Clear any leftover native tool exit code (e.g., failed yt-dlp on YouTube) when other feeds succeeded (2026-12-03 heartbeat stall fix).
+$global:LASTEXITCODE = 0

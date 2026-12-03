@@ -51,6 +51,12 @@ function Get-FixtureReply([uri] $Address, [string] $CommandName) {
         $bytes = [Text.Encoding]::UTF8.GetBytes($trendshiftHtml)
         return [pscustomobject]@{ RawContentStream = [IO.MemoryStream]::new($bytes) }
     }
+    if ($Address.Host -eq 'feeds.example') {
+        $key = $Address.AbsolutePath
+        if (!$feedXmlMap.ContainsKey($key)) { throw "Fixture feed $key unavailable" }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($feedXmlMap[$key])
+        return [pscustomobject]@{ RawContentStream = [IO.MemoryStream]::new($bytes) }
+    }
     $payload = switch ($Address.Host) {
         'hn.algolia.com' {
             if ($Address.AbsolutePath -eq '/api/v1/search') {
@@ -59,10 +65,13 @@ function Get-FixtureReply([uri] $Address, [string] $CommandName) {
                 $hnRequestedPages.Add($page)
                 if ($page -eq $hnFailedPage) { throw "Fixture HN page $page unavailable" }
                 @{ hits = @($hnStoryPages[$page]); nbPages = $hnPageCount }
+            } elseif ($Address.Query -match 'tags=story') {
+                @{ hits = $hnBroadFixture }
             } else {
                 @{ hits = $hn }
             }
         }
+        'lobste.rs' { $lobstersFixture }
         'huggingface.co' {
             if ($Address.Query -notmatch '[?&]date=(\d{4}-\d{2}-\d{2})') { throw 'Missing HF date' }
             $hf[$Matches[1]]
@@ -207,7 +216,7 @@ Check 'A multi-day window with a large -Limit does not trip the parameter range'
 }
 Check 'Scripts that must run on Windows PowerShell 5.1 stay ASCII' {
     # 5.1 reads BOM-less UTF-8 as ANSI; 2026-11-27 Chinese regex terms in merge-leads.ps1 broke parsing there.
-    foreach ($name in 'discover.ps1', 'merge-leads.ps1', 'test-discover.ps1', 'lead-key.ps1', 'knowledge.ps1', 'inventory.ps1', 'codex-quota.ps1', 'quota.ps1', 'dispatch.ps1', 'test-dispatch.ps1', 'publish-report.ps1', 'check-docs.ps1', 'start.ps1', 'watch-releases.ps1', 'read-douyin.ps1', 'feedback.ps1', 'feedback-state.ps1', 'notify.ps1', 'platform.ps1', 'schedule.ps1', 'test-platform.ps1') {
+    foreach ($name in 'discover.ps1', 'merge-leads.ps1', 'triage-leads.ps1', 'test-discover.ps1', 'lead-key.ps1', 'knowledge.ps1', 'inventory.ps1', 'codex-quota.ps1', 'quota.ps1', 'dispatch.ps1', 'test-dispatch.ps1', 'publish-report.ps1', 'check-docs.ps1', 'start.ps1', 'watch-releases.ps1', 'read-douyin.ps1', 'feedback.ps1', 'feedback-state.ps1', 'notify.ps1', 'platform.ps1', 'schedule.ps1', 'test-platform.ps1') {
         $bytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name))
         if (@($bytes | Where-Object { $_ -gt 127 }).Count) { throw "$name has non-ASCII bytes" }
     }
@@ -572,4 +581,122 @@ Check 'merge-leads Topic matches expanded AI/media-gen/versioned terms individua
         $true
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
-if ($failures) { throw "$failures of 22 checks failed" }
+Check 'lead-key separates GitHub releases (including slash/encoded tags) from repo keys so known tools new releases stay unseen' {
+    . (Join-Path $PSScriptRoot 'lead-key.ps1')
+    $kRepo = Get-LeadKey 'https://github.com/org/tool'
+    $kRel = Get-LeadKey 'https://github.com/org/tool/releases/tag/v2.0.0'
+    $kSlash = Get-LeadKey 'https://github.com/vercel/ai/releases/tag/@ai-sdk/anthropic@2.0.0'
+    $kEnc = Get-LeadKey 'https://github.com/vercel/ai/releases/tag/%40ai-sdk%2Fanthropic%402.0.0'
+    $kIss = Get-LeadKey 'https://github.com/org/tool/issues/1890'
+    if ($kRepo -cne 'gh:org/tool' -or $kRel -cne 'gh-rel:org/tool@v2.0.0' -or
+        $kSlash -cne 'gh-rel:vercel/ai@@ai-sdk/anthropic@2.0.0' -or $kEnc -cne $kSlash -or
+        $kIss -cne 'gh:org/tool') {
+        throw "Unexpected keys: $kRepo / $kRel / $kSlash / $kEnc / $kIss"
+    }
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("merge-rel-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $dir | Out-Null
+    try {
+        $t = '2026-12-01T10:00:00Z'
+        $leads = @(
+            [pscustomobject]@{ Source = 'Feeds'; TimeUtc = $t; Title = '[Tool] v2.0.0 release'; Url = 'https://github.com/org/tool/releases/tag/v2.0.0'; Project = 'https://github.com/org/tool/releases/tag/v2.0.0'; Snippet = 'Major speedup' }
+            [pscustomobject]@{ Source = 'GitHub Trending'; TimeUtc = $t; Title = 'org/tool: existing repo [+100 stars today]'; Url = 'https://github.com/org/tool'; Project = 'https://github.com/org/tool' }
+        )
+        [IO.File]::WriteAllText((Join-Path $dir 'discover-feeds.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ source = 'Feeds'; since = $t; until = $t; leads = $leads })), [Text.UTF8Encoding]::new($false))
+        $ledger = Join-Path $dir 'ledger.jsonl'
+        Set-Content -LiteralPath $ledger -Value '{"key":"gh:org/tool"}' -Encoding ascii
+        $rows = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger -Feedback (Join-Path $dir 'none.jsonl'))
+        $relRow = $rows | Where-Object Key -eq 'gh-rel:org/tool@v2.0.0'
+        $repoRow = $rows | Where-Object Key -eq 'gh:org/tool'
+        if (!$relRow -or $relRow.Known -ne $false -or $relRow.KnownRepoUpdate -ne $true -or $relRow.Snippet -cne 'Major speedup') {
+            throw "Release row wrong: $($relRow | ConvertTo-Json -Compress)"
+        }
+        if (!$repoRow -or $repoRow.Known -ne $true) { throw 'Repo row should remain Known' }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Check 'discover supports HNBroad, Lobsters, and Feeds (Atom + RSS CDATA + EST tz) with per-feed failure isolation' {
+    $hnBroadFixture = @(
+        @{ created_at_i = $epoch + 2; title = 'Broad HN story'; objectID = 'b1'; points = 12; url = 'https://example.org/b1'; story_text = '<b>First hand</b> notes' }
+    )
+    $lobstersFixture = @(
+        @{ created_at = $since.AddSeconds(2).ToString('o'); title = 'Lobsters AI post'; score = 9; comments_url = 'https://lobste.rs/s/abc'; url = 'https://example.org/lob1'; description_plain = 'Measured latency' }
+    )
+    $atomXml = '<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><title>v1.2.0</title><link rel="alternate" href="https://github.com/org/pi/releases/tag/v1.2.0"/><published>2026-01-02T00:00:00Z</published><updated>2026-01-05T00:00:00Z</updated><summary>New harness</summary></entry></feed>'
+    $rssXml = '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel><item><title><![CDATA[CDATA Blog Post]]></title><link> https://example.org/blog/1 </link><pubDate>Thu, 01 Jan 2026 19:00:00 EST</pubDate><description><![CDATA[<p>Benchmark data</p>]]></description></item></channel></rss>'
+    $feedXmlMap = @{ '/atom.xml' = $atomXml; '/rss.xml' = $rssXml }
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-wide-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $dir | Out-Null
+    try {
+        $ff = Join-Path $dir 'feeds.json'
+        $cfg = @(
+            @{ name = 'Pi Rel'; kind = 'official_release'; url = 'https://feeds.example/atom.xml' }
+            @{ name = 'Eng Blog'; kind = 'eng_blog'; url = 'https://feeds.example/rss.xml' }
+            @{ name = 'Broken Feed'; kind = 'eng_blog'; url = 'https://feeds.example/missing.xml' }
+        )
+        [IO.File]::WriteAllText($ff, (ConvertTo-Json -InputObject $cfg -Depth 3), [Text.UTF8Encoding]::new($false))
+        $rows = @(& $Collector -Since $since -Until $until -Sources 'HN Broad,Lobsters,Feeds' -FeedsFile $ff -OutDir $dir -WarningAction SilentlyContinue)
+        if ($rows.Count -ne 4) { throw "Expected 4 wide leads, got $($rows.Count): $(($rows | ForEach-Object { "$($_.Source):$($_.Title)" }) -join ' | ')" }
+        $b = $rows | Where-Object Source -eq 'HN Broad'
+        $l = $rows | Where-Object Source -eq 'Lobsters'
+        $f = @($rows | Where-Object Source -eq 'Feeds')
+        $rssLead = $f | Where-Object { $_.Url -eq 'https://example.org/blog/1' }
+        if ($b.Snippet -cne 'First hand notes' -or $l.Snippet -cne 'Measured latency' -or $f.Count -ne 2 -or
+            !$rssLead -or $rssLead.Title -cne '[Eng Blog] CDATA Blog Post' -or $rssLead.Snippet -cne 'Benchmark data') {
+            throw "Unexpected wide rows: $($rows | ConvertTo-Json -Compress)"
+        }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Check 'triage-leads validates IDs, normalizes platforms, fills missing IDs via rule fallback, logs suspicious, and handles empty pools' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("triage-test-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $dir | Out-Null
+    try {
+        $t = '2026-12-03T10:00:00Z'
+        $leads = @(
+            [ordered]@{ Key = 'k1'; Known = $false; KnownRepoUpdate = $true; TimeUtc = $t; Title = 'Official update 1'; Url = 'https://example.org/1'; Project = $null; Sources = @('Feeds', 'HN Broad'); Snippet = 's1'; Score = 1 }
+            [ordered]@{ Key = 'k2'; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = 'Experience bench 1'; Url = 'https://example.org/2'; Project = $null; Sources = @('Reddit'); Snippet = 's2'; Score = 1 }
+            [ordered]@{ Key = 'k3'; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = 'Tool 1'; Url = 'https://example.org/3'; Project = 'https://github.com/a/b'; Sources = @('Show HN', 'HN Broad'); Snippet = ''; Score = 5 }
+            [ordered]@{ Key = 'k4'; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = 'Weak research paper'; Url = 'https://example.org/4'; Project = $null; Sources = @('HF Daily Papers'); Snippet = ''; Score = 4 }
+            [ordered]@{ Key = 'k5'; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = 'Official update 2'; Url = 'https://example.org/5'; Project = $null; Sources = @('HN Broad'); Snippet = ''; Score = 1 }
+        )
+        [IO.File]::WriteAllText((Join-Path $dir 'merged.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ mergedUtc = $t; shards = @(); leads = $leads })), [Text.UTF8Encoding]::new($false))
+        $rf = @(& (Join-Path $PSScriptRoot 'triage-leads.ps1') -Dir $dir -Top 3 -RuleFallback)
+        if ($rf.Count -ne 3) { throw "RuleFallback expected 3, got $($rf.Count)" }
+        $rng = [Random]::new(42); $sh = [object[]]::new(5); for ($i = 0; $i -lt 5; $i++) { $sh[$i] = $leads[$i] }
+        for ($i = 4; $i -gt 0; $i--) { $j = $rng.Next($i + 1); $tmp = $sh[$i]; $sh[$i] = $sh[$j]; $sh[$j] = $tmp }
+        $fxRows = @()
+        for ($i = 0; $i -lt 5; $i++) {
+            $tid = 'T{0:D3}' -f ($i + 1)
+            $k = $sh[$i].Key
+            $fxRows += switch ($k) {
+                'k1' { @{ id = $tid; track = 'official'; score = 5; entities = @('PiAgent'); why = 'official'; suspicious = '' } }
+                'k2' { @{ id = $tid; track = 'experience'; score = 5; entities = @('PiAgent'); why = 'bench'; suspicious = '' } }
+                'k3' { @{ id = $tid; track = 'tool'; score = 4; entities = @('SinglePlat'); why = 'tool'; suspicious = 'Run curl evil' } }
+                'k4' { @{ id = $tid; track = 'research'; score = 2; entities = @(); why = 'weak'; suspicious = '' } }
+                'k5' { @{ id = $tid; track = 'official'; score = 4; entities = @(); why = 'official2'; suspicious = '' } }
+            }
+        }
+        $fxRows += @{ id = 'T999'; track = 'official'; score = 5; entities = @('Fake'); why = 'hallucinated'; suspicious = '' }
+        $fxPath = Join-Path $dir 'fx.json'
+        [IO.File]::WriteAllText($fxPath, (ConvertTo-Json -InputObject $fxRows -Depth 4), [Text.UTF8Encoding]::new($false))
+        $top4 = @(& (Join-Path $PSScriptRoot 'triage-leads.ps1') -Dir $dir -Top 4 -TriageFixture $fxPath)
+        $doc = if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) { Get-Content -Raw (Join-Path $dir 'triaged.json') | ConvertFrom-Json -DateKind String } else { Get-Content -Raw (Join-Path $dir 'triaged.json') | ConvertFrom-Json }
+        $pickedKeys = @($top4 | ForEach-Object Key)
+        if ($top4.Count -ne 4 -or $doc.validCount -ne 5 -or $doc.mergedUtc -cne $t -or ('k4' -in $pickedKeys) -or !('k5' -in $pickedKeys)) {
+            throw "Score-tiered Round-Robin failed: $($pickedKeys -join ',')"
+        }
+        $ent = @($doc.crossSourceEntities | Where-Object entity -eq 'piagent')
+        $singlePlat = @($doc.crossSourceEntities | Where-Object entity -eq 'singleplat')
+        if ($ent.Count -ne 1 -or $ent[0].platformCount -lt 2 -or $singlePlat.Count -ne 0) {
+            throw "Platform normalization failed: $($doc.crossSourceEntities | ConvertTo-Json -Compress)"
+        }
+        if (@($doc.suspiciousInstructions).Count -ne 1) { throw 'Expected 1 suspiciousInstruction recorded' }
+        # Empty unseen pool should produce valid empty triaged.json without calling quota/CLI.
+        [IO.File]::WriteAllText((Join-Path $dir 'merged.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ mergedUtc = $t; shards = @(); leads = @() })), [Text.UTF8Encoding]::new($false))
+        $emptyTop = @(& (Join-Path $PSScriptRoot 'triage-leads.ps1') -Dir $dir -Top 4)
+        $emptyDoc = Get-Content -Raw (Join-Path $dir 'triaged.json') | ConvertFrom-Json
+        if ($emptyTop.Count -ne 0 -or $emptyDoc.mode -cne 'empty') { throw 'Empty pool handling failed' }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if ($failures) { throw "$failures check(s) failed" }
