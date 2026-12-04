@@ -1,6 +1,6 @@
 # 接手这个项目
 
-聊天回复一律用中文（2026-12-04）。
+聊天回复一律用中文（2026-12-04）。开工先读 @USER.md 。
 
 首要原则是自行迭代。你可以依据实验修改或替换项目结构、工具、技能、提示词和本文件。改动时保留发现、实验依据、恢复路径和下一个入口，使没有聊天历史的 agent 也能接手。
 
@@ -43,7 +43,7 @@
 
 ## 每日运行
 
-1. 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/start.ps1`。它检查 PATH 上第一个 `pwsh` 能否启动且版本 ≥7（可能是 agent 私有运行时；要验证公共版本，先把 `AAA_PWSH` 指向公共安装的 pwsh.exe，见 [依赖登记](DEPENDENCIES.md)），并把 `.agents/skills` 里的技能链接给 Claude；报错先处理。之后用 `pwsh` 运行本项目脚本。读 [USER.md](USER.md)。接着运行 `./tools/knowledge.ps1` 看已知、待看、来源权重和本机条件，读 [决策方法](METHOD.md)，再打开 [交接队列](NEXT.md)、[能力与推荐](CATALOG.md) 和最新的 [运行记录](runs/)。按悉尼日期命名当日记录；重跑先读已有内容，接着未完成的步骤做。先检查 Git 工作区，保留同时发生的修改。
+1. 运行 `powershell -NoProfile -ExecutionPolicy Bypass -File tools/start.ps1`。它检查 PATH 上第一个 `pwsh` 能否启动且版本 ≥7（可能是 agent 私有运行时；要验证公共版本，先把 `AAA_PWSH` 指向公共安装的 pwsh.exe，见 [依赖登记](DEPENDENCIES.md)），并把 `.agents/skills` 里的技能链接给 Claude；报错先处理。之后用 `pwsh` 运行本项目脚本。接着运行 `./tools/knowledge.ps1` 看已知、待看、来源权重和本机条件，读 [决策方法](METHOD.md)，再打开 [交接队列](NEXT.md)、[能力与推荐](CATALOG.md) 和最新的 [运行记录](runs/)。按悉尼日期命名当日记录；重跑先读已有内容，接着未完成的步骤做。先检查 Git 工作区，保留同时发生的修改。
    如果沙箱能找到公共 `pwsh` 却无法启动，记录原始错误。简报、记账和公开源采样可先用系统 Windows PowerShell 5.1 继续。采样接口也连不上时，保留上次成功的时间断点。
 2. 执行 `./tools/inventory.ps1` 得到实际技能路径。用 `./tools/inventory.ps1 -Query 关键词,英文同义词` 按名称和描述搜索，任一词命中即列出；`ExpectedFor` 按位置推断哪个 agent 能用，内置技能不在磁盘上，再对照当前会话的可用技能和项目中已有的脚本、提示词。插件缓存表示磁盘上有副本；核对会话是否能调用它。
 3. 每天先发现新方向，再围绕线索深入。用 PowerShell 7 执行 `./tools/discover.ps1 -Since <NEXT 里的截止> -Interest … -HNStories -Reddit -YouTube -GitHubTrending -SkillsTrending -Trendshift -OutDir runs/<日>`，再用 `./tools/merge-leads.ps1 -Dir runs/<日>` 得到去重的候选表（`merged.json`：账本未见过的在前，组内按 Score、再按时间），日报和深入调查优先从它的前 12 条取材，不要自己按 Score 重排；用 `-Interest` 传当前关注的词，按 [决策方法](METHOD.md) 留出不筛的名额。依据见 [排序盲评](experiments/rank-signal/RESULT.md)。每天实际打开至少两种平台；根据作者、引用和新发布的作品自行扩展搜索。轮换低热度首发、作者主页、社区、发布日志和研究基准，重点看新增能力、可复现条件及相对旧方法的变化。具体搜索词由 agent 随线索生成。遇到有价值的新渠道就更新 [来源笔记](SOURCES.md)，也可直接替换采样脚本。
