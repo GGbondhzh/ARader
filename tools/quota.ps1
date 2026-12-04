@@ -121,7 +121,18 @@ if (!$Agent -or $Agent -eq 'agy') {
             $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
             . (Join-Path $PSScriptRoot 'platform.ps1')
             $agyExe = Get-AaaAgentExe agy; if (!$agyExe) { $agyExe = 'agy' }   # Mac: ~/.local/bin is off PATH (2026-12-02)
-            try { $global:LASTEXITCODE = 0; $txt = (& $agyExe -p '/usage' --output-format json 2>$null | Out-String); if ($LASTEXITCODE -ne 0) { '' } else { $txt } } finally { $ErrorActionPreference = $prevEap }
+            # agy's eligibility check sometimes fails with a network EOF (2026-12-04, 2 of 9 parallel reads): try 3 times,
+            # 2 s apart, so one blip does not make agy look unusable to tools/heartbeat.ps1.
+            try {
+                $txt = ''
+                for ($try = 1; $try -le 3; $try++) {
+                    if ($try -gt 1) { Start-Sleep -Seconds 2 }
+                    $global:LASTEXITCODE = 0
+                    $t = (& $agyExe -p '/usage' --output-format json 2>$null | Out-String)
+                    if ($LASTEXITCODE -eq 0 -and $t.Trim()) { $txt = $t; break }
+                }
+                $txt
+            } finally { $ErrorActionPreference = $prevEap }
         }
         $j = ConvertFrom-LastJson $raw
         $badAgy = ($null -eq $j) -or ($j.PSObject.Properties['status'] -and $j.status -is [string] -and $j.status -ne 'SUCCESS')

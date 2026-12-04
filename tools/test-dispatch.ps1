@@ -172,6 +172,10 @@ try {
 
     # 2026-12-04: agy's eligibility check can fail with a network EOF before any model call; dispatch retries only that.
     Remove-Item -LiteralPath $env:FAKE_AGY_COUNTER -ErrorAction SilentlyContinue
+    $env:FAKE_AGY_MODE = 'usageflaky'
+    $qfl = (& (Join-Path $PSScriptRoot 'quota.ps1') -Agent agy -NoAgyTier -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 retries an agy usage read that fails once' ($qfl.'5h' -eq 90 -and $qfl.week -eq 70 -and $qfl.usable -eq $true)
+    Remove-Item -LiteralPath $env:FAKE_AGY_COUNTER -ErrorAction SilentlyContinue
     $l5c = Join-Path $lab 'l5c.jsonl'
     $c5c = Run-Dispatch 'eligflaky' $l5c
     $r5c = (Get-Content -Raw $l5c) | ConvertFrom-Json
