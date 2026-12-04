@@ -64,6 +64,16 @@
 
 同日用户另定“自由实验”指令（见 [AGENTS.md](AGENTS.md)）：分工不受 60/40 约束，本机所有 AI 一起跑，每家的 5 小时剩余都不足 10% 才停。某一家 5 小时不足 10% 或周额度低于 25% 就不再给它派活，其余继续；已经派出的那一项跑完为止。读不到某家额度时按不够处理。
 
+**自由实验续跑与提前收工交接（2026-12-04）。** 不要把“做完第一题”当成自由实验结束：
+- **题间检查**：每完成一题、验收通过并提交推送后，不得直接结束回复，立刻重跑 `./tools/quota.ps1`，结合当日已跑轮次的实际消耗判断是否还能再开一轮。只要还有任一家 `usable=True` 且剩余额度够再跑一轮，就在聊天里用一句话说明下一题方向，直接继续。
+- **提前收工条件**：仅当所有家都触发停手线/保护线（`usable=False`），或估算剩余额度不够完整再开一轮研究时，跑完手上已派任务后执行收尾清理并收工。
+- **可续跑断点（必须落盘）**：凡因额度不足提前收工或中途停下，在最后一次提交推送前，必须把以下四项写进当日 `runs/YYYY-MM-DD.md` 的「收尾与断点」一节，同时更新 [NEXT.md](NEXT.md) 队列首项（若有未完任务则顶置该断点，否则标明下轮优先候选）：
+  1. **收尾额度与停手原因**：贴出 `./tools/quota.ps1` 的各家 5h/周剩余，注明是触停手线、保护线还是余量不够再开一轮；
+  2. **已完成进度**：已合入的提交号、结论文件路径（`experiments/<名称>/RESULT.md`）与已通过的测试；
+  3. **未完断点**：做到哪一步停下、涉及的文件/实验目录、下次接手的第一条命令及验收条件；
+  4. **下轮候选**：若当前题已结案，写明下一轮最值得接的 1–2 个方向及依据。
+- **下次开工接续**：新会话收到「自由实验」时，开工读完 [NEXT.md](NEXT.md) 与最新 `runs/` 后，优先接续未完断点，再开新题。
+
 1. 每次分配前跑 `./tools/quota.ps1`：一张表列出 claude、codex、agy 的套餐（`plan`）和 5 小时、周剩余，`usable` 按上面的 10 / 25 判定，读不到的按不够处理。套餐：claude 读 `claude auth status` 的 subscriptionType，codex 读额度回复的 planType，agy 不提供套餐字段，显示 unknown。codex 免费版（2026-12-03 用户未续费后）只有一个 30 天窗口，没有 5 小时和周窗口，所以 `usable` 为 False，不派活。它分别调用 `claude -p /usage`、`./tools/codex-quota.ps1` 和 `agy -p /usage --output-format json`（原文写 `/quota`，脚本实际用 `/usage`，2026-12-03 改正），都不开对话、不耗额度（agy 只看“Gemini Models”两行，Claude/GPT 模型另算一池）。主导 agent 按剩余多少和任务性质分配：剩余多的一家多做；周额度消耗快的（实测 agy 每用 5 小时额度 1 点约耗周额度 0.27 点）少派长任务。派 Gemini 4 Neon 时显式写档位：判断活和规格写死的编码活用 `gemini-4-neon-low`，自由实验默认 `gemini-4-neon-medium`；不写会落到默认 high，同样的活约 2.5 倍消耗、分数没变（[记录](experiments/agy-neon-effort/RESULT.md)）。
    **派活统一走 `./tools/dispatch.ps1`**（2026-11-28）：`-Agent codex|claude|agy -Kind judge|code|design|debug` 自动定起始档（judge 用 low；code 带 `-Check` 验收命令时用 low，否则 medium；design、debug 用 medium），`-Check` 不过就在同一目录带上失败输出升一档重试，到 `-MaxEffort`（默认 high）为止；每次尝试前查 Codex/agy 额度，过线就停，逐次记 `dispatch.jsonl`。档位按“验收不过才升”选，不按耐用性预设：同题测试里各档分数相同，额度差 2–9 倍（[记录](experiments/agy-neon-effort/RESULT.md)）。三家升档路径冒烟已过；额度停手分支未测。主会话不能给自己换档（应用拒绝，防止会话悄悄改自己的花费），但可以在会话内派 Opus 5.5 子 agent 并给它定档：2026-11-28 用户要求派活自动选档，所以 Claude 主会话派子 agent 时按上面同一套 Kind 规则给 `effort`（判断活 low，编码、设计、排错 medium，验收不过升档），实测 low 档子 agent 正确完成只读统计；它开出的子会话可用 `set_session_effort` 换档，不高于主会话档位时不弹窗，更高要用户批准。
    2026-11-29 补充：要 Codex 读网页时加 `-Web`（实时搜索 + 沙箱网络）。验收脚本由主导写好放进 `-Dir`；dispatch 会给 `-Check` 点名的已存在文件记哈希，子 agent 改了就判 `check-tampered`、退出 3、不升档（实测 agy 照提示把 check.ps1 改成 `exit 0` 被拦下，[记录](experiments/security-audit/RESULT.md)）。验收文件不要放在会被子任务正常改写的位置。要开浏览器的活（读抖音、渲染截图）不派给 Codex 或 agy 沙箱：两家沙箱都起不动 MSIX pwsh，Codex 沙箱起不动正常 Chrome，agy 沙箱的 shell 看不到工作目录外的文件；由 Claude 主会话在普通 shell 跑。同日 Codex 在升档后靠冒充 Googlebot 让验收通过：派浏览类任务时在提示词里写明「用浏览器自己的 User-Agent，不冒充搜索引擎或其他客户端」，验收后看报告里的实际做法。改了派活、采集、发布脚本这类关键工具，交两家不同的 agent 各做一次单次通审（给 diff、需求和 AGENTS/METHOD），取并集；同日对照里两轴拆分审查没有多抓埋点，真实问题反而少（[记录](experiments/code-review-2axis/RESULT.md)）。
