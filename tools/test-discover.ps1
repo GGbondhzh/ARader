@@ -214,11 +214,20 @@ Check 'A multi-day window with a large -Limit does not trip the parameter range'
     if ($rows.Count -lt 10) { throw "got $($rows.Count): $(($rows | Group-Object Source | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join ' ')" }
     $true
 }
-Check 'Scripts that must run on Windows PowerShell 5.1 stay ASCII' {
+Check 'Every tools/*.ps1 stays ASCII unless line 1 is #Requires -Version 7' {
     # 5.1 reads BOM-less UTF-8 as ANSI; 2026-11-27 Chinese regex terms in merge-leads.ps1 broke parsing there.
-    foreach ($name in 'discover.ps1', 'merge-leads.ps1', 'triage-leads.ps1', 'test-discover.ps1', 'lead-key.ps1', 'knowledge.ps1', 'inventory.ps1', 'codex-quota.ps1', 'quota.ps1', 'dispatch.ps1', 'test-dispatch.ps1', 'publish-report.ps1', 'check-docs.ps1', 'start.ps1', 'watch-releases.ps1', 'read-douyin.ps1', 'feedback.ps1', 'feedback-state.ps1', 'notify.ps1', 'platform.ps1', 'schedule.ps1', 'test-platform.ps1') {
-        $bytes = [IO.File]::ReadAllBytes((Join-Path $PSScriptRoot $name))
-        if (@($bytes | Where-Object { $_ -gt 127 }).Count) { throw "$name has non-ASCII bytes" }
+    # 2026-12-04: was a hand-kept list of 22 names that had drifted from the "keep ASCII" headers (no-prose experiment);
+    # now every script is covered by default and only scripts 5.1 refuses to run anyway are exempt.
+    foreach ($file in Get-ChildItem -Path (Join-Path $PSScriptRoot '*.ps1') -File) {
+        $lines = [IO.File]::ReadAllLines($file.FullName)
+        if ($lines.Count -and $lines[0] -match '^#Requires -Version 7') { continue }
+        for ($n = 0; $n -lt $lines.Count; $n++) {
+            if ($lines[$n] -match '[^\x00-\x7F]') {
+                throw ("$($file.Name) line $($n + 1) has non-ASCII text. Windows PowerShell 5.1 reads BOM-less UTF-8 as ANSI and fails to parse the file. " +
+                    'Write Chinese as \uXXXX escapes (from PowerShell build the backslash with [char]92; the Claude Edit tool turns \u escapes back into characters), ' +
+                    'or put #Requires -Version 7 on line 1 if the script never runs in 5.1.')
+            }
+        }
     }
     $true
 }

@@ -24,7 +24,7 @@ function Get-Sha256([string] $Path) {
 function Read-ReportDate([string] $Path) {
     $body = [IO.File]::ReadAllText($Path)
     $match = [regex]::Match($body, $marker)
-    if (!$match.Success) { throw "Unrecognized report file: $Path" }
+    if (!$match.Success) { throw "Unrecognized report file: $Path (needs <meta name=`"aaa-daily-report`" content=`"YYYY-MM-DD`">; copy it from the previous issue)" }
     return $match.Groups[1].Value
 }
 
@@ -37,7 +37,7 @@ function Assert-DisplayedIssue([string] $Path, [datetime] $IssueDate) {
     $time = [regex]::Match($html, "(?is)<time\b[^>]*?\sdatetime\s*=\s*[`"']$iso[`"'][^>]*>(.*?)</time>")
     $visibleDate = [Net.WebUtility]::HtmlDecode(($time.Groups[1].Value -replace '<[^>]*>', ''))
     if ([Net.WebUtility]::HtmlDecode($title) -notmatch $expected -or $visibleDate -notmatch $expected) {
-        throw "The report title and displayed time must both contain the issue date $iso."
+        throw "The report title and displayed time must both contain the issue date $iso (<title> and <time datetime=`"$iso`">visible date</time>)."
     }
 }
 
