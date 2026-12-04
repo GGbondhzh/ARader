@@ -118,7 +118,15 @@ function Invoke-Agent([string] $level, [string] $text) {
                 $text | & $claudeExe -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $toolList 2>&1 | Out-String
             }
             'agy' {
-                & $agyExe -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
+                # agy's eligibility check can fail with a network EOF before any model call (0 tokens; twice on
+                # 2026-12-04). Only that exact failure is retried, twice, 3 s apart.
+                for ($try = 1; $try -le 3; $try++) {
+                    if ($try -gt 1) { Start-Sleep -Seconds 3 }
+                    $global:LASTEXITCODE = 0
+                    $o = & $agyExe -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
+                    if (!$LASTEXITCODE -or $o -notmatch 'Eligibility check failed') { break }
+                }
+                $o
             }
         }
         $code = if ($null -ne $LASTEXITCODE) { [int] $LASTEXITCODE } else { 0 }

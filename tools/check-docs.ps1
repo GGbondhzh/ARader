@@ -1,6 +1,6 @@
 # Finds drift between the working docs and the repository. Windows PowerShell 5.1 and 7 (keep ASCII).
 #   ./tools/check-docs.ps1        prints problems and exits 1 when there are any
-# Checks: relative links, tools/*.ps1 paths, parameters given to those scripts, programs registered by path.
+# Checks: relative links (broken links, link checker), tools/*.ps1 paths, parameters given to those scripts, programs registered by path.
 # Does not see free-text claims such as "Node works here"; re-run those commands instead.
 [CmdletBinding()]
 param([string] $Root)

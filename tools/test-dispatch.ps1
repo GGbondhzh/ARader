@@ -66,6 +66,27 @@ if "%FAKE_AGY_MODE%"=="usagedown" (
   echo {"status":"SUCCESS","response":"done"}
   exit /b 0
 )
+if "%FAKE_AGY_MODE%"=="eligflaky" (
+  if "%2"=="/usage" (
+    echo {"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.7},{"window":"5h","remaining_fraction":0.9}]}]}}}
+    exit /b 0
+  )
+  if exist "%FAKE_AGY_COUNTER%" (
+    echo {"status":"SUCCESS","response":"done"}
+    exit /b 0
+  )
+  echo x> "%FAKE_AGY_COUNTER%"
+  echo {"status":"ERROR","error":"Eligibility check failed: Post fetchUserInfo: EOF"}
+  exit /b 1
+)
+if "%FAKE_AGY_MODE%"=="eligdown" (
+  if "%2"=="/usage" (
+    echo {"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.7},{"window":"5h","remaining_fraction":0.9}]}]}}}
+    exit /b 0
+  )
+  echo {"status":"ERROR","error":"Eligibility check failed: Post fetchUserInfo: EOF"}
+  exit /b 1
+)
 exit /b 0
 '@
 } else {
@@ -80,6 +101,8 @@ exit /b 0
         '  tamperfail) echo tampered > "$FAKE_AGY_TAMPER"; exit 7 ;;'
         '  usageflaky) if [ "$2" = "/usage" ]; then if [ -f "$FAKE_AGY_COUNTER" ]; then echo ''{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.7},{"window":"5h","remaining_fraction":0.9}]}]}}}''; exit 0; fi; echo x > "$FAKE_AGY_COUNTER"; echo ''{"status":"ERROR","error":"Eligibility check failed: EOF"}''; exit 1; fi; echo ''{"status":"SUCCESS","response":"done"}''; exit 0 ;;'
         '  usagedown) if [ "$2" = "/usage" ]; then echo ''{"status":"ERROR","error":"Eligibility check failed: EOF"}''; exit 1; fi; echo ''{"status":"SUCCESS","response":"done"}''; exit 0 ;;'
+        '  eligflaky) if [ "$2" = "/usage" ]; then echo ''{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.7},{"window":"5h","remaining_fraction":0.9}]}]}}}''; exit 0; fi; if [ -f "$FAKE_AGY_COUNTER" ]; then echo ''{"status":"SUCCESS","response":"done"}''; exit 0; fi; echo x > "$FAKE_AGY_COUNTER"; echo ''{"status":"ERROR","error":"Eligibility check failed: Post fetchUserInfo: EOF"}''; exit 1 ;;'
+        '  eligdown) if [ "$2" = "/usage" ]; then echo ''{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.7},{"window":"5h","remaining_fraction":0.9}]}]}}}''; exit 0; fi; echo ''{"status":"ERROR","error":"Eligibility check failed: Post fetchUserInfo: EOF"}''; exit 1 ;;'
         'esac'
         'exit 0'
     ) -join "`n"
@@ -146,6 +169,17 @@ try {
     $c5b = Run-Dispatch 'usagedown' $l5b -Guard
     $r5b = (Get-Content -Raw $l5b) | ConvertFrom-Json
     Check 'agy quota that stays unreadable still quota-stops (exit 2)' ($c5b -eq 2 -and $r5b.status -eq 'quota-stop')
+
+    # 2026-12-04: agy's eligibility check can fail with a network EOF before any model call; dispatch retries only that.
+    Remove-Item -LiteralPath $env:FAKE_AGY_COUNTER -ErrorAction SilentlyContinue
+    $l5c = Join-Path $lab 'l5c.jsonl'
+    $c5c = Run-Dispatch 'eligflaky' $l5c
+    $r5c = (Get-Content -Raw $l5c) | ConvertFrom-Json
+    Check 'agy eligibility EOF once is retried and succeeds' ($c5c -eq 0 -and $r5c.status -eq 'done')
+    $l5d = Join-Path $lab 'l5d.jsonl'
+    $c5d = Run-Dispatch 'eligdown' $l5d
+    $r5d = (Get-Content -Raw $l5d) | ConvertFrom-Json
+    Check 'agy eligibility EOF that persists is still agent-error (exit 4)' ($c5d -eq 4 -and $r5d.status -eq 'agent-error')
 
     $chkFile = Join-Path $work 'check.ps1'
     Set-Content $chkFile 'exit 0' -Encoding ascii
