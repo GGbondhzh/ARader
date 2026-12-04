@@ -158,6 +158,13 @@ try {
     $qan = (& $quotaScript -Agent agy -AgyUsageFixture $qAgyNone -Json | Out-String) | ConvertFrom-Json
     Check 'quota.ps1 agy without Gemini group stays unknown and unreadable' ($qan.plan -eq 'unknown' -and $null -eq $qan.subscribed -and $qan.why -eq 'unreadable')
 
+    $qatp = (& $quotaScript -Agent agy -AgyUsageFixture $qAgyFree -AgyTierFixture '{"currentTier":{"id":"free-tier"},"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro"}}' -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 agy paidTier overrides the window guess and ignores currentTier' ($qatp.plan -eq 'g1-pro-tier' -and $qatp.subscribed -eq $true)
+    $qatf = (& $quotaScript -Agent agy -AgyUsageFixture $qAgy29 -AgyTierFixture '{"currentTier":{"id":"free-tier"},"paidTier":{"id":"free-tier","name":"Antigravity Starter Quota"}}' -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 agy paidTier free-tier beats a 5h window' ($qatf.plan -eq 'free' -and $qatf.usable -eq $false -and $qatf.why -eq 'no-plan')
+    $qatm = (& $quotaScript -Agent agy -AgyUsageFixture $qAgy29 -AgyTierFixture '{"currentTier":{"id":"free-tier"}}' -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 agy without paidTier keeps the window guess' ($qatm.plan -eq 'paid-5h-window')
+
     # P1-10: dispatch.ps1 actually enforces Claude quota guard (copy dispatch + fake quota into disposable repo)
     $qLab = Join-Path $lab 'qrepo'
     New-Item -ItemType Directory -Force "$qLab/tools" | Out-Null

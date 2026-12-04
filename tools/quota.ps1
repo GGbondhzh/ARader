@@ -3,7 +3,9 @@
 # Plan first (2026-12-04 user rule: only dispatch to agents whose paid plan is still active). plan: claude from
 # `claude auth status` (subscriptionType), codex from the rate-limit reply (planType), agy has no plan field anywhere
 # it exposes (2026-12-03), so it is inferred from the windows: a Gemini 5h bucket -> 'paid-5h-window', weekly only ->
-# 'free' (the free tier has no 5h window), no Gemini group -> 'unknown'. subscribed: False for free / logged-out / API-key (pay per token) plans, True
+# 'free' (the free tier has no 5h window), no Gemini group -> 'unknown'; then, when agy's OAuth token is readable
+# (Mac keychain), loadCodeAssist paidTier.id overrides that guess (g1-pro-tier, g1-ultra-tier; free-tier -> 'free').
+# -NoAgyTier skips that network call. subscribed: False for free / logged-out / API-key (pay per token) plans, True
 # for a named paid plan, $null when the plan cannot be read. An agent with subscribed False is not
 # usable and its quota is not queried (claude) or not trusted (codex free has only a 30-day window anyway).
 #   ./tools/quota.ps1 -Json                same rows as JSON (for scripts)
@@ -19,7 +21,9 @@ param(
     [string] $ClaudeFixture = '',
     [string] $ClaudeAuthFixture = '',
     [string] $CodexFixture = '',
-    [string] $AgyUsageFixture = ''
+    [string] $AgyUsageFixture = '',
+    [string] $AgyTierFixture = '',
+    [switch] $NoAgyTier
 )
 $ErrorActionPreference = 'Stop'
 $rows = New-Object System.Collections.Generic.List[object]
@@ -129,6 +133,36 @@ if (!$Agent -or $Agent -eq 'agy') {
         # No Gemini group at all (seen once on Ultra) or unreadable JSON -> plan stays unknown, not free.
         if ($null -ne $wkFrac -and $null -ne $h5Frac) { $plans['agy'] = 'paid-5h-window' }
         elseif ($null -ne $wkFrac) { $plans['agy'] = 'free' }
+        # Authoritative check (2026-12-04, user agreed to using agy's token): loadCodeAssist paidTier.id, e.g.
+        # g1-pro-tier / g1-ultra-tier / free-tier. currentTier is always free-tier on personal accounts, so it is ignored.
+        # Any failure (no token, expired, network) keeps the window-based guess above.
+        if (!$NoAgyTier) {
+            $tierRaw = $AgyTierFixture
+            if (!$tierRaw -and !$AgyUsageFixture) {
+                . (Join-Path $PSScriptRoot 'platform.ps1')
+                $tok = Get-AaaAgyAccessToken
+                if ($tok) {
+                    # curl, not Invoke-WebRequest: through the Mac's local proxy pwsh/python TLS handshakes to cloudcode-pa
+                    # failed about 3 times in 4 while curl passed 6/6 (2026-12-04). The header goes in on stdin (-H @-)
+                    # so the token never shows in the process list. The User-Agent must start with 'antigravity': with curl's
+                    # own UA the reply drops currentTier/paidTier entirely (tested 2026-12-04, 4 UAs x 2 bodies).
+                    $curl = Get-Command curl -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+                    for ($try = 0; $curl -and $try -lt 2 -and !$tierRaw; $try++) {
+                        try {
+                            $out = ("Authorization: Bearer $tok" | & $curl.Source -s -f --max-time 20 -A 'antigravity/cli' -X POST -H '@-' -H 'Content-Type: application/json' -d '{}' 'https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist' 2>$null | Out-String)
+                            if ($LASTEXITCODE -eq 0 -and $out -match '"paidTier"') { $tierRaw = $out }
+                        } catch { }
+                    }
+                    $tok = $null
+                }
+            }
+            if ($tierRaw) {
+                try {
+                    $paid = [string](($tierRaw | ConvertFrom-Json).paidTier.id)
+                    if ($paid -eq 'free-tier') { $plans['agy'] = 'free' } elseif ($paid) { $plans['agy'] = $paid }
+                } catch { }
+            }
+        }
         $inv = [cultureinfo]::InvariantCulture
         Add-Row 'agy' '5h' $(if ($null -ne $h5Frac) { [int][decimal]::Floor([decimal]::Parse(([string]$h5Frac), $inv) * 100) } else { $null })
         Add-Row 'agy' 'week' $(if ($null -ne $wkFrac) { [int][decimal]::Floor([decimal]::Parse(([string]$wkFrac), $inv) * 100) } else { $null })

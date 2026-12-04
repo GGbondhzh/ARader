@@ -4,6 +4,7 @@
 #   Get-AaaPlatform          'windows' | 'mac' | 'linux'; $env:AAA_PLATFORM overrides it so tests can walk the Mac branches on Windows
 #   Get-AaaAgentExe <name>   full path of the claude / codex / agy CLI, or $null
 #   New-AaaDirLink / Get-AaaLinkTarget   junction on Windows, symbolic link elsewhere
+#   Get-AaaAgyAccessToken    agy's OAuth access token from the OS credential store, or $null (never print or store it)
 # Mac branches were written without a Mac; first real Mac run 2026-12-01, results in CATALOG.md and experiments/cross-platform/RESULT.md.
 
 function Get-AaaPlatform {
@@ -56,4 +57,21 @@ function Get-AaaLinkTarget($Item) {
     $t = [string] (@($Item.Target)[0])
     if (![IO.Path]::IsPathRooted($t)) { $t = Join-Path (Split-Path $Item.FullName -Parent) $t }
     return [IO.Path]::GetFullPath($t).TrimEnd('\', '/')
+}
+
+function Get-AaaAgyAccessToken {
+    # agy keeps its Google OAuth token through go-keyring: service 'gemini', account 'antigravity', value
+    # 'go-keyring-base64:<base64 JSON {token:{access_token,expiry,...}}>' (seen on the Mac 2026-12-04; the user agreed
+    # to this read the same day). Returns the access token only while unexpired; agy itself refreshes it on its next
+    # run. Windows (Credential Manager) is not implemented: returns $null so callers fall back.
+    if ((Get-AaaPlatform) -ne 'mac') { return $null }
+    try {
+        $raw = (& security find-generic-password -s gemini -a antigravity -w 2>$null | Out-String).Trim()
+        if ($raw -notmatch '^go-keyring-base64:(.+)$') { return $null }
+        $j = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($Matches[1])) | ConvertFrom-Json
+        $t = $j.token
+        if (!$t.access_token) { return $null }
+        if ($t.expiry -and ([DateTimeOffset]::Parse([string]$t.expiry) -le [DateTimeOffset]::Now.AddMinutes(1))) { return $null }
+        return [string]$t.access_token
+    } catch { return $null }
 }
