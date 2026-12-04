@@ -1,10 +1,13 @@
 # Remaining plan quota for every local agent CLI, in one table. Reads limits only; spends no quota, starts no turn.
-#   ./tools/quota.ps1                      table: agent, plan, 5h / week remaining %, usable
-# plan: claude from `claude auth status` (subscriptionType), codex from the rate-limit reply (planType), agy has no
-# plan field anywhere it exposes (2026-12-03), so 'unknown'. A codex free plan has no 5h/week window -> not usable.
+#   ./tools/quota.ps1                      table: agent, plan, subscribed, 5h / week remaining %, usable, why
+# Plan first (2026-12-04 user rule: only dispatch to agents whose paid plan is still active). plan: claude from
+# `claude auth status` (subscriptionType), codex from the rate-limit reply (planType), agy has no plan field anywhere
+# it exposes (2026-12-03), so 'unknown'. subscribed: False for free / logged-out / API-key (pay per token) plans, True
+# for a named paid plan, $null when the plan cannot be read (agy always). An agent with subscribed False is not
+# usable and its quota is not queried (claude) or not trusted (codex free has only a 30-day window anyway).
 #   ./tools/quota.ps1 -Json                same rows as JSON (for scripts)
 #   ./tools/quota.ps1 -Agent claude -Json  query only one agent (used by tools/dispatch.ps1)
-# "usable" = 5h remaining >= -Min5h and week remaining >= -MinWeek (defaults 10 / 25, the free-experiment lines in
+# "usable" = subscribed is not False and 5h remaining >= -Min5h and week remaining >= -MinWeek (defaults 10 / 25, the free-experiment lines in
 # METHOD.md). An agent whose quota cannot be read is not usable. Keep this file ASCII (Windows PowerShell 5.1 and 7).
 [CmdletBinding()]
 param(
@@ -13,11 +16,19 @@ param(
     [ValidateSet('', 'claude', 'codex', 'agy')] [string] $Agent = '',
     [switch] $Json,
     [string] $ClaudeFixture = '',
+    [string] $ClaudeAuthFixture = '',
+    [string] $CodexFixture = '',
     [string] $AgyUsageFixture = ''
 )
 $ErrorActionPreference = 'Stop'
 $rows = New-Object System.Collections.Generic.List[object]
 $plans = @{}
+# Plans that mean no active paid subscription. Anything else non-empty and not 'unknown' counts as paid.
+$freePlans = @('free', 'logged-out', 'none', 'guest', 'apikey', 'api_key', 'console', 'anthropic_api_key')
+function Test-Subscribed([string] $Plan) {
+    if ([string]::IsNullOrWhiteSpace($Plan) -or $Plan -eq 'unknown') { return $null }
+    return -not ($freePlans -contains $Plan.ToLowerInvariant())
+}
 function Add-Row($agentName, $window, $remaining) { $rows.Add([pscustomobject]@{ agent = $agentName; window = $window; remaining = $remaining }) }
 
 function ConvertFrom-LastJson([string] $Raw) {
@@ -53,36 +64,45 @@ function Read-ProcessStdout([string] $FilePath, [string] $Arguments) {
     } finally { $p.Dispose() }
 }
 
-# Claude: headless /usage prints "Current session: N% used" and "Current week (all models): N% used".
+# Claude: plan from `claude auth status` first; then headless /usage prints "Current session: N% used" and
+# "Current week (all models): N% used". Skip /usage when the plan is known to be unpaid.
 if (!$Agent -or $Agent -eq 'claude') {
-    try {
-        $raw = if ($ClaudeFixture) { $ClaudeFixture } else {
-            . (Join-Path $PSScriptRoot 'platform.ps1')
-            $exe = Get-AaaAgentExe claude
-            if (!$exe) { throw 'claude CLI not found' }
-            Read-ProcessStdout $exe '-p /usage --output-format json'
-        }
-        $j = ConvertFrom-LastJson $raw
-        $badJson = ($null -eq $j) -or ($j.PSObject.Properties['is_error'] -and $j.is_error -eq $true)
-        if (!$badJson -and $j.result -match 'Current session:\s*(\d+)% used') { Add-Row 'claude' '5h' (100 - [int]$Matches[1]) } else { Add-Row 'claude' '5h' $null }
-        if (!$badJson -and $j.result -match 'Current week \(all models\):\s*(\d+)% used') { Add-Row 'claude' 'week' (100 - [int]$Matches[1]) } else { Add-Row 'claude' 'week' $null }
-    } catch { Add-Row 'claude' '5h' $null; Add-Row 'claude' 'week' $null }
     $plans['claude'] = 'unknown'
-    if (!$ClaudeFixture) {
+    if ($ClaudeAuthFixture -or !$ClaudeFixture) {
         try {
-            $exe = Get-AaaAgentExe claude
-            $a = ConvertFrom-LastJson (Read-ProcessStdout $exe 'auth status')
+            $authRaw = if ($ClaudeAuthFixture) { $ClaudeAuthFixture } else {
+                . (Join-Path $PSScriptRoot 'platform.ps1')
+                $exe = Get-AaaAgentExe claude
+                Read-ProcessStdout $exe 'auth status'
+            }
+            $a = ConvertFrom-LastJson $authRaw
             if ($a -and !$a.loggedIn) { $plans['claude'] = 'logged-out' }
             elseif ($a -and $a.subscriptionType) { $plans['claude'] = [string]$a.subscriptionType }
-            elseif ($a -and $a.authMethod) { $plans['claude'] = [string]$a.authMethod }
+            elseif ($a -and $a.authMethod -and $a.authMethod -ne 'claude.ai') { $plans['claude'] = 'apikey' }
         } catch { }
+    }
+    if ((Test-Subscribed $plans['claude']) -eq $false) { Add-Row 'claude' '5h' $null; Add-Row 'claude' 'week' $null }
+    else {
+        try {
+            $raw = if ($ClaudeFixture) { $ClaudeFixture } else {
+                . (Join-Path $PSScriptRoot 'platform.ps1')
+                $exe = Get-AaaAgentExe claude
+                if (!$exe) { throw 'claude CLI not found' }
+                Read-ProcessStdout $exe '-p /usage --output-format json'
+            }
+            $j = ConvertFrom-LastJson $raw
+            $badJson = ($null -eq $j) -or ($j.PSObject.Properties['is_error'] -and $j.is_error -eq $true)
+            if (!$badJson -and $j.result -match 'Current session:\s*(\d+)% used') { Add-Row 'claude' '5h' (100 - [int]$Matches[1]) } else { Add-Row 'claude' '5h' $null }
+            if (!$badJson -and $j.result -match 'Current week \(all models\):\s*(\d+)% used') { Add-Row 'claude' 'week' (100 - [int]$Matches[1]) } else { Add-Row 'claude' 'week' $null }
+        } catch { Add-Row 'claude' '5h' $null; Add-Row 'claude' 'week' $null }
     }
 }
 
 # Codex: tools/codex-quota.ps1 prints "5h <remaining> ..." and "week <remaining> ...".
 if (!$Agent -or $Agent -eq 'codex') {
     try {
-        $c = (& (Join-Path $PSScriptRoot 'codex-quota.ps1') -Json | Out-String) | ConvertFrom-Json   # in-process: the Codex sandbox cannot start MSIX pwsh
+        $cRaw = if ($CodexFixture) { $CodexFixture } else { (& (Join-Path $PSScriptRoot 'codex-quota.ps1') -Json | Out-String) }   # in-process: the Codex sandbox cannot start MSIX pwsh
+        $c = $cRaw | ConvertFrom-Json
         $plans['codex'] = [string]$c.plan
         foreach ($w in '5h', 'week') { $hit = @($c.windows | Where-Object window -eq $w); if ($hit) { Add-Row 'codex' $w ([int]$hit[0].remaining) } else { Add-Row 'codex' $w $null } }
     } catch { Add-Row 'codex' '5h' $null; Add-Row 'codex' 'week' $null }
@@ -113,7 +133,9 @@ $out = @(foreach ($g in ($rows | Group-Object agent)) {
     $h = ($g.Group | Where-Object window -eq '5h').remaining
     $w = ($g.Group | Where-Object window -eq 'week').remaining
     $pl = if ($plans.ContainsKey($g.Name)) { $plans[$g.Name] } else { 'unknown' }
-    [pscustomobject]@{ agent = $g.Name; plan = $pl; '5h' = $h; week = $w; usable = ($null -ne $h -and $null -ne $w -and $h -ge $Min5h -and $w -ge $MinWeek) }
+    $sub = Test-Subscribed $pl
+    $why = if ($sub -eq $false) { 'no-plan' } elseif ($null -eq $h -or $null -eq $w) { 'unreadable' } elseif ($h -lt $Min5h) { '5h-low' } elseif ($w -lt $MinWeek) { 'week-low' } else { 'ok' }
+    [pscustomobject]@{ agent = $g.Name; plan = $pl; subscribed = $sub; '5h' = $h; week = $w; usable = ($why -eq 'ok'); why = $why }
 })
 if ($Json) {
     if ($Agent -and $out.Count -eq 1) { $out[0] | ConvertTo-Json -Compress }

@@ -137,6 +137,19 @@ try {
     $qce = (& $quotaScript -Agent claude -ClaudeFixture $qClaudeErr -Json | Out-String) | ConvertFrom-Json
     Check 'quota.ps1 rejects Claude JSON with is_error:true even if result has percentages' ($qce.usable -eq $false -and $null -eq $qce.'5h')
 
+    # 2026-12-04 plan-first rule: an unpaid plan is never usable, whatever its windows say
+    $qOk = '{"result":"Current session: 10% used\nCurrent week (all models): 10% used"}'
+    $qcf = (& $quotaScript -Agent claude -ClaudeFixture $qOk -ClaudeAuthFixture '{"loggedIn":false}' -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 logged-out Claude is no-plan and unusable, quota not read' ($qcf.plan -eq 'logged-out' -and $qcf.subscribed -eq $false -and $qcf.usable -eq $false -and $qcf.why -eq 'no-plan' -and $null -eq $qcf.'5h')
+    $qck = (& $quotaScript -Agent claude -ClaudeFixture $qOk -ClaudeAuthFixture '{"loggedIn":true,"authMethod":"api_key"}' -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 API-key Claude (pay per token) is no-plan' ($qck.plan -eq 'apikey' -and $qck.usable -eq $false -and $qck.why -eq 'no-plan')
+    $qcp = (& $quotaScript -Agent claude -ClaudeFixture $qOk -ClaudeAuthFixture '{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max"}' -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 paid Claude plan is subscribed and usable' ($qcp.plan -eq 'max' -and $qcp.subscribed -eq $true -and $qcp.usable -eq $true -and $qcp.why -eq 'ok')
+    $qxf = (& $quotaScript -Agent codex -CodexFixture '{"plan":"free","windows":[{"window":"5h","remaining":90},{"window":"week","remaining":90}]}' -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 codex free plan is unusable even with windows' ($qxf.subscribed -eq $false -and $qxf.usable -eq $false -and $qxf.why -eq 'no-plan')
+    $qxp = (& $quotaScript -Agent codex -CodexFixture '{"plan":"plus","windows":[{"window":"5h","remaining":90},{"window":"week","remaining":20}]}' -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 codex plus with low week is week-low' ($qxp.subscribed -eq $true -and $qxp.usable -eq $false -and $qxp.why -eq 'week-low')
+
     # P1-10: dispatch.ps1 actually enforces Claude quota guard (copy dispatch + fake quota into disposable repo)
     $qLab = Join-Path $lab 'qrepo'
     New-Item -ItemType Directory -Force "$qLab/tools" | Out-Null
