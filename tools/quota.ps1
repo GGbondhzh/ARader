@@ -2,8 +2,9 @@
 #   ./tools/quota.ps1                      table: agent, plan, subscribed, 5h / week remaining %, usable, why
 # Plan first (2026-12-04 user rule: only dispatch to agents whose paid plan is still active). plan: claude from
 # `claude auth status` (subscriptionType), codex from the rate-limit reply (planType), agy has no plan field anywhere
-# it exposes (2026-12-03), so 'unknown'. subscribed: False for free / logged-out / API-key (pay per token) plans, True
-# for a named paid plan, $null when the plan cannot be read (agy always). An agent with subscribed False is not
+# it exposes (2026-12-03), so it is inferred from the windows: a Gemini 5h bucket -> 'paid-5h-window', weekly only ->
+# 'free' (the free tier has no 5h window), no Gemini group -> 'unknown'. subscribed: False for free / logged-out / API-key (pay per token) plans, True
+# for a named paid plan, $null when the plan cannot be read. An agent with subscribed False is not
 # usable and its quota is not queried (claude) or not trusted (codex free has only a 30-day window anyway).
 #   ./tools/quota.ps1 -Json                same rows as JSON (for scripts)
 #   ./tools/quota.ps1 -Agent claude -Json  query only one agent (used by tools/dispatch.ps1)
@@ -123,6 +124,11 @@ if (!$Agent -or $Agent -eq 'agy') {
         $b = if (!$badAgy) { ($j.command.data.groups | Where-Object name -eq 'Gemini Models').buckets } else { $null }
         $h5Frac = ($b | Where-Object window -eq '5h' | Select-Object -First 1).remaining_fraction
         $wkFrac = ($b | Where-Object window -eq 'weekly' | Select-Object -First 1).remaining_fraction
+        # Plan proxy (2026-12-04, community captures of retrieveUserQuota, e.g. github.com/TopiCsarno/yapcap/issues/34):
+        # paid Google AI plans get a Gemini 5h + weekly bucket, the free 'Antigravity Starter Quota' is weekly only.
+        # No Gemini group at all (seen once on Ultra) or unreadable JSON -> plan stays unknown, not free.
+        if ($null -ne $wkFrac -and $null -ne $h5Frac) { $plans['agy'] = 'paid-5h-window' }
+        elseif ($null -ne $wkFrac) { $plans['agy'] = 'free' }
         $inv = [cultureinfo]::InvariantCulture
         Add-Row 'agy' '5h' $(if ($null -ne $h5Frac) { [int][decimal]::Floor([decimal]::Parse(([string]$h5Frac), $inv) * 100) } else { $null })
         Add-Row 'agy' 'week' $(if ($null -ne $wkFrac) { [int][decimal]::Floor([decimal]::Parse(([string]$wkFrac), $inv) * 100) } else { $null })

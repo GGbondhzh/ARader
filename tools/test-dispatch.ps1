@@ -150,6 +150,14 @@ try {
     $qxp = (& $quotaScript -Agent codex -CodexFixture '{"plan":"plus","windows":[{"window":"5h","remaining":90},{"window":"week","remaining":20}]}' -Json | Out-String) | ConvertFrom-Json
     Check 'quota.ps1 codex plus with low week is week-low' ($qxp.subscribed -eq $true -and $qxp.usable -eq $false -and $qxp.why -eq 'week-low')
 
+    $qAgyFree = '{"command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.90}]}]}}}'
+    $qaf = (& $quotaScript -Agent agy -AgyUsageFixture $qAgyFree -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 agy weekly-only (free Starter Quota) is no-plan' ($qaf.plan -eq 'free' -and $qaf.subscribed -eq $false -and $qaf.usable -eq $false -and $qaf.why -eq 'no-plan')
+    Check 'quota.ps1 agy with Gemini 5h window is treated as paid' ($qa29.plan -eq 'paid-5h-window' -and $qa29.subscribed -eq $true)
+    $qAgyNone = '{"command":{"data":{"groups":[{"name":"Claude and GPT models","buckets":[{"window":"5h","remaining_fraction":1},{"window":"weekly","remaining_fraction":1}]}]}}}'
+    $qan = (& $quotaScript -Agent agy -AgyUsageFixture $qAgyNone -Json | Out-String) | ConvertFrom-Json
+    Check 'quota.ps1 agy without Gemini group stays unknown and unreadable' ($qan.plan -eq 'unknown' -and $null -eq $qan.subscribed -and $qan.why -eq 'unreadable')
+
     # P1-10: dispatch.ps1 actually enforces Claude quota guard (copy dispatch + fake quota into disposable repo)
     $qLab = Join-Path $lab 'qrepo'
     New-Item -ItemType Directory -Force "$qLab/tools" | Out-Null
