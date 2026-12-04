@@ -76,12 +76,20 @@ function Test-Quota {
 # percents, too coarse to see one run's cost). Used for the guard and to log each agy attempt's cost in points.
 # Never pass --agent to agy here: custom agents are billed at about 3-4x the default rate since 1.5.17
 # (experiments/agy-agent-quota/RESULT.md).
+# agy's own eligibility check sometimes fails with a network EOF (2/9 reads failed with three reads in parallel on
+# 2026-12-04, and one real dispatch quota-stopped on it), so an unreadable answer is retried twice, 2 s apart, before
+# it counts as unreadable (experiments/source-review-1204/RESULT.md).
 function Get-AgyUsage {
-    try {
-        $j = (& $agyExe -p '/usage' --output-format json 2>$null | Out-String) | ConvertFrom-Json
-        $b = ($j.command.data.groups | Where-Object name -eq 'Gemini Models').buckets
-        [pscustomobject]@{ week = ($b | Where-Object window -eq 'weekly').remaining_fraction; h5 = ($b | Where-Object window -eq '5h').remaining_fraction }
-    } catch { $null }
+    for ($try = 1; $try -le 3; $try++) {
+        if ($try -gt 1) { Start-Sleep -Seconds 2 }
+        try {
+            $j = (& $agyExe -p '/usage' --output-format json 2>$null | Out-String) | ConvertFrom-Json
+            $b = ($j.command.data.groups | Where-Object name -eq 'Gemini Models').buckets
+            $u = [pscustomobject]@{ week = ($b | Where-Object window -eq 'weekly').remaining_fraction; h5 = ($b | Where-Object window -eq '5h').remaining_fraction }
+            if ($null -ne $u.week -and $null -ne $u.h5) { return $u }
+        } catch { }
+    }
+    $null
 }
 
 function Invoke-Agent([string] $level, [string] $text) {

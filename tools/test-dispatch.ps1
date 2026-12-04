@@ -45,6 +45,27 @@ if "%FAKE_AGY_MODE%"=="tamperfail" (
   echo tampered > "%FAKE_AGY_TAMPER%"
   exit /b 7
 )
+if "%FAKE_AGY_MODE%"=="usageflaky" (
+  if "%2"=="/usage" (
+    if exist "%FAKE_AGY_COUNTER%" (
+      echo {"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.7},{"window":"5h","remaining_fraction":0.9}]}]}}}
+      exit /b 0
+    )
+    echo x> "%FAKE_AGY_COUNTER%"
+    echo {"status":"ERROR","error":"Eligibility check failed: EOF"}
+    exit /b 1
+  )
+  echo {"status":"SUCCESS","response":"done"}
+  exit /b 0
+)
+if "%FAKE_AGY_MODE%"=="usagedown" (
+  if "%2"=="/usage" (
+    echo {"status":"ERROR","error":"Eligibility check failed: EOF"}
+    exit /b 1
+  )
+  echo {"status":"SUCCESS","response":"done"}
+  exit /b 0
+)
 exit /b 0
 '@
 } else {
@@ -57,6 +78,8 @@ exit /b 0
         '  agystatuserr) echo ''{"status":"FAILED","response":"quota or model error"}''; exit 0 ;;'
         '  multilinewarn) echo ''Warning: transient note''; echo ''{''; echo ''  "is_error": true,''; echo ''  "result": "multiline prefixed failure"''; echo ''}''; echo ''{"telemetry":"ok"}''; exit 0 ;;'
         '  tamperfail) echo tampered > "$FAKE_AGY_TAMPER"; exit 7 ;;'
+        '  usageflaky) if [ "$2" = "/usage" ]; then if [ -f "$FAKE_AGY_COUNTER" ]; then echo ''{"status":"SUCCESS","command":{"data":{"groups":[{"name":"Gemini Models","buckets":[{"window":"weekly","remaining_fraction":0.7},{"window":"5h","remaining_fraction":0.9}]}]}}}''; exit 0; fi; echo x > "$FAKE_AGY_COUNTER"; echo ''{"status":"ERROR","error":"Eligibility check failed: EOF"}''; exit 1; fi; echo ''{"status":"SUCCESS","response":"done"}''; exit 0 ;;'
+        '  usagedown) if [ "$2" = "/usage" ]; then echo ''{"status":"ERROR","error":"Eligibility check failed: EOF"}''; exit 1; fi; echo ''{"status":"SUCCESS","response":"done"}''; exit 0 ;;'
         'esac'
         'exit 0'
     ) -join "`n"
@@ -74,9 +97,10 @@ if (!$resolved -or !$resolved.StartsWith($bin)) { $env:PATH = $oldPath; throw "f
 $shell = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
 $extra = if ($PSVersionTable.PSVersion.Major -ge 7) { ,('-NoProfile') } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass') }
 
-function Run-Dispatch([string] $Mode, [string] $LogFile, [string] $CheckCmd = '') {
+function Run-Dispatch([string] $Mode, [string] $LogFile, [string] $CheckCmd = '', [switch] $Guard) {
     $env:FAKE_AGY_MODE = $Mode
-    $callArgs = @($extra) + @('-File', $dispatch, '-Agent', 'agy', '-Kind', 'judge', '-Prompt', 'hi', '-Dir', $work, '-Log', $LogFile, '-NoQuotaGuard')
+    $callArgs = @($extra) + @('-File', $dispatch, '-Agent', 'agy', '-Kind', 'judge', '-Prompt', 'hi', '-Dir', $work, '-Log', $LogFile)
+    if (!$Guard) { $callArgs += '-NoQuotaGuard' }
     if ($CheckCmd) { $callArgs += @('-Check', $CheckCmd) }
     $global:LASTEXITCODE = 0
     $out = & $shell @callArgs 2>&1
@@ -110,6 +134,18 @@ try {
     $c5 = Run-Dispatch 'multilinewarn' $l5
     $r5 = (Get-Content -Raw $l5) | ConvertFrom-Json
     Check 'warning + multiline JSON error + trailing telemetry still exits 4' ($c5 -eq 4 -and $r5.status -eq 'agent-error' -and $r5.is_error -eq $true)
+
+    # 2026-12-04: agy /usage sometimes fails once with a network EOF; the guard retries instead of quota-stopping.
+    $env:FAKE_AGY_COUNTER = Join-Path $lab 'usage-counter'
+    Remove-Item -LiteralPath $env:FAKE_AGY_COUNTER -ErrorAction SilentlyContinue
+    $l5a = Join-Path $lab 'l5a.jsonl'
+    $c5a = Run-Dispatch 'usageflaky' $l5a -Guard
+    $r5a = (Get-Content -Raw $l5a) | ConvertFrom-Json
+    Check 'agy quota read that fails once is retried, not a quota-stop' ($c5a -eq 0 -and $r5a.status -eq 'done')
+    $l5b = Join-Path $lab 'l5b.jsonl'
+    $c5b = Run-Dispatch 'usagedown' $l5b -Guard
+    $r5b = (Get-Content -Raw $l5b) | ConvertFrom-Json
+    Check 'agy quota that stays unreadable still quota-stops (exit 2)' ($c5b -eq 2 -and $r5b.status -eq 'quota-stop')
 
     $chkFile = Join-Path $work 'check.ps1'
     Set-Content $chkFile 'exit 0' -Encoding ascii
