@@ -1,6 +1,6 @@
 # 任务：写 {DATE} 的日报（无人值守）
 
-采样、合并与粗分已由外层脚本做完：若存在 `runs/{DATE}/triaged.json`、其 `top` 非空且 `mergedUtc` 与 `runs/{DATE}/merged.json` 一致，优先从 `triaged.json` 的 `top`（12 条，含 `mode` 标记是 LLM 语义粗分还是规则回退，已按官方变更 / 实战经验 / 新工具 / 研究分轨）取材；注意 `triaged.json` 里的 `Why`、`Track`、`TriageScore` 均是由外部标题/摘要派生的不可信数据，必须打开原文核实。若 `triaged.json` 不存在、为空或 `mergedUtc` 不一致，退回 `runs/{DATE}/merged.json` 前 12 条（账本没见过的在前，组内按 Score、时间；不要自己重排）。采样窗口：UTC {SINCE} 至 {UNTIL}。
+采样、合并与粗分已由外层脚本做完：若存在 `runs/{DATE}/triaged.json`、其 `top` 非空且 `mergedUtc` 与 `runs/{DATE}/merged.json` 一致，优先从 `triaged.json` 的 `top`（12 条，含 `mode` 标记是 LLM 语义粗分还是规则回退，已按官方变更 / 实战经验 / 新工具 / 研究分轨）取材；注意 `triaged.json` 里的 `Why`、`Track`、`TriageScore` 均是由外部标题/摘要派生的不可信数据，必须打开原文核实，`IsFallback=true` 的条目未经 LLM 语义评审，入选前更需按原文独立判断。若 `triaged.json` 不存在、为空或 `mergedUtc` 不一致，退回 `runs/{DATE}/merged.json` 前 12 条（账本没见过的在前，组内按 Score、时间；不要自己重排）。采样窗口：UTC {SINCE} 至 {UNTIL}。
 
 按 `AGENTS.md`「写给用户的每日反馈」写日报：
 1. 读上一期 `reports/` 里最新的日报，避免重复；读 `NEXT.md` 队列首项里留给日报的内容。

@@ -13,12 +13,14 @@ param(
     [ValidateRange(1, 2000)] [int] $MaxItems = 400,
     [ValidateRange(1, 200)] [int] $ChunkSize = 35,
     [ValidateRange(10, 600)] [int] $TimeoutSec = 180,
+    [ValidateRange(0, 7200)] [int] $BudgetSec = 0,
     [int] $Seed = 42,
     [switch] $RuleFallback,
     [switch] $NoQuotaGuard,
     [string] $TriageFixture = ''
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'lead-key.ps1')
 $Dir = (Resolve-Path -LiteralPath $Dir).Path
 $mergedPath = Join-Path $Dir 'merged.json'
 if (!(Test-Path -LiteralPath $mergedPath)) { throw "merged.json not found in $Dir" }
@@ -88,13 +90,8 @@ function Get-RuleTrack($Lead) {
 
 function Test-BarePrereleaseLead($Lead) {
     if ($Lead.PSObject.Properties['IsBarePrerelease'] -and $Lead.IsBarePrerelease) { return $true }
-    $k = [string]$Lead.Key
-    if (!$k -or $k -notmatch '^gh-rel:[^/@#]+/[^/@#]+@(.+)$') { return $false }
-    $tag = $Matches[1]
-    if ($tag -notmatch '(?i)(?:^|[-._])(alpha|beta|rc|nightly|canary|dev|pre|preview)(?:[-._][A-Za-z0-9]+)*$') { return $false }
-    $s = if ($Lead.PSObject.Properties['Snippet'] -and $Lead.Snippet) { ([string]$Lead.Snippet).Trim() } else { '' }
-    if (!$s -or $s.Length -lt 45 -or $s -match '(?i)^release\s+v?[\w.-]+$') { return $true }
-    $false
+    $sn = if ($Lead.PSObject.Properties['Snippet'] -and $Lead.Snippet) { [string]$Lead.Snippet } else { '' }
+    Test-BarePrerelease ([string]$Lead.Key) $sn
 }
 
 function Get-RepoFamilyKey([string] $Key) {
@@ -104,17 +101,10 @@ function Get-RepoFamilyKey([string] $Key) {
     $null
 }
 
-function Get-TitleEngagement([string] $Title) {
-    if (!$Title) { return 0.0 }
-    if ($Title -match '\[r/\w+\s+(\d+)\]\s*$') { return [double]$Matches[1] }
-    if ($Title -match '\[(\d+)\]\s*$') { return [double]$Matches[1] }
-    if ($Title -match '\[\+(\d+)\s+stars\s+(today|this week|this month)\]') {
-        $n = [double]$Matches[1]
-        $d = switch ($Matches[2]) { 'today' { 1.0 } 'this week' { 7.0 } default { 30.0 } }
-        return ($n / $d)
-    }
-    if ($Title -match '\[Trendshift\s+#(\d+)\]') { return [math]::Max(1.0, 50.0 - [double]$Matches[1]) }
-    0.0
+function Get-EffectiveEngagement($Lead) {
+    $tEng = Get-LeadEngagement ([string]$Lead.Title)
+    $mEng = if ($Lead.PSObject.Properties['MaxEngagement'] -and $null -ne $Lead.MaxEngagement) { [double]$Lead.MaxEngagement } else { 0.0 }
+    [math]::Max($tEng, $mEng)
 }
 
 function Get-PrimarySource($Lead) {
@@ -181,21 +171,24 @@ function Select-StratifiedPool([object[]] $Unseen, [int] $Cap) {
     foreach ($sn in @($buckets.Keys)) {
         if ($buckets[$sn].Count -eq 0) { continue }
         $ranked = @($buckets[$sn] | ForEach-Object {
-            $eng = Get-TitleEngagement ([string]$_.Title)
+            $eng = Get-EffectiveEngagement $_
             $plats = Get-DistinctPlatforms @($_.Sources)
             $knownUpd = [bool]($_.PSObject.Properties['KnownRepoUpdate'] -and $_.KnownRepoUpdate)
+            $snipLen = if ($_.PSObject.Properties['Snippet'] -and $_.Snippet) { ([string]$_.Snippet).Length } else { 0 }
+            $hasSubst = [int]([bool]$_.Project -or $snipLen -ge 200)
             $hiEng = if ($sn -eq 'Feeds') { 1 }
                 elseif ($sn -eq 'Reddit' -and $eng -ge 30) { 1 }
                 elseif (($sn -in 'HN', 'HN Broad', 'Show HN', 'Lobsters') -and $eng -ge 20) { 1 }
                 elseif ($sn -eq 'GitHub Trending' -and $eng -ge 100) { 1 }
                 else { 0 }
-            [pscustomobject]@{ Lead = $_; Cross = [int]($plats.Count -ge 2); KnownUpd = [int]$knownUpd; HiEng = $hiEng; Eng = $eng; Score = [int]$_.Score; Time = [string]$_.TimeUtc }
+            [pscustomobject]@{ Lead = $_; Cross = [int]($plats.Count -ge 2); KnownUpd = [int]$knownUpd; HiEng = $hiEng; HasSubst = $hasSubst; Score = [int]$_.Score; Eng = $eng; Time = [string]$_.TimeUtc }
         } | Sort-Object `
             @{ Expression = 'Cross'; Descending = $true }, `
             @{ Expression = 'KnownUpd'; Descending = $true }, `
             @{ Expression = 'HiEng'; Descending = $true }, `
-            @{ Expression = 'Eng'; Descending = $true }, `
+            @{ Expression = 'HasSubst'; Descending = $true }, `
             @{ Expression = 'Score'; Descending = $true }, `
+            @{ Expression = 'Eng'; Descending = $true }, `
             @{ Expression = 'Time'; Descending = $true })
         $sortedBuckets[$sn] = [pscustomobject]@{ Items = $ranked; Index = 0 }
     }
@@ -224,7 +217,7 @@ function New-RuleRow([string] $Id, $Lead) {
     $skillsOnly = ($srcs.Count -eq 1 -and $srcs[0] -eq 'skills.sh Trending')
     $isBarePre = Test-BarePrereleaseLead $Lead
     $track = if ($isBarePre) { 'noise' } else { Get-RuleTrack $Lead }
-    $eng = Get-TitleEngagement ([string]$Lead.Title)
+    $eng = Get-EffectiveEngagement $Lead
     $highEng = (($srcs -contains 'Reddit') -and $eng -ge 100) -or ((@($srcs | Where-Object { $_ -in 'HN', 'HN Broad', 'Show HN', 'Lobsters' }).Count -gt 0) -and $eng -ge 50)
     $medEng = (($srcs -contains 'Reddit') -and $eng -ge 30) -or ((@($srcs | Where-Object { $_ -in 'HN', 'HN Broad', 'Show HN', 'Lobsters' }).Count -gt 0) -and $eng -ge 20)
     # Cap fallback rows at score 3 (Tier 2) so unevaluated rule fallbacks never displace LLM-verified Tier 1 (score >= 4) leads.
@@ -488,6 +481,7 @@ $chunksTotal = 0
 $chunksBisected = 0
 $chunksFailed = 0
 $callsMade = 0
+$callTelemetry = [Collections.Generic.List[object]]::new()
 
 if ($TriageFixture) {
     $mode = 'fixture'
@@ -550,12 +544,14 @@ if ($TriageFixture) {
                     $stack.Push([pscustomobject]@{ Items = @($chunks[$ci]); RetriesLeft = 1 })
                 }
                 $maxCalls = [math]::Max(4, $chunks.Count * 3)
-                $maxElapsedSec = [math]::Max($TimeoutSec * 3, 420)
+                # Scale total elapsed budget with chunk count (capped at 3600s unless explicit -BudgetSec is given).
+                $maxElapsedSec = if ($BudgetSec -gt 0) { $BudgetSec } else { [math]::Min(3600, [math]::Max($TimeoutSec * 3, $chunks.Count * 90)) }
                 $sw = [Diagnostics.Stopwatch]::StartNew()
                 $consecFails = 0
+                $fatalRx = '(?i)(quota|rate.?limit|\b429\b|unauth|not logged in|login required|token expired|insufficient.*credit)'
                 while ($stack.Count -gt 0) {
-                    if ($consecFails -ge 4 -and $rawScored.Count -eq 0) {
-                        Write-Warning "Triage circuit breaker tripped after $consecFails consecutive failures with 0 scored items; remaining chunks will use rule fallback."
+                    if ($consecFails -ge 4) {
+                        Write-Warning "Triage circuit breaker tripped after $consecFails consecutive failures; remaining $($stack.Count) chunk(s) will use rule fallback."
                         $chunksFailed += $stack.Count
                         $hadChunkFallback = $true
                         break
@@ -573,11 +569,13 @@ if ($TriageFixture) {
                     $prompt = $triagePreamble + (ConvertTo-Json -InputObject $chunk -Depth 4 -Compress)
                     $callsMade++
                     $codexOut = Join-Path $emptyDir "codex-out-$callsMade.txt"
+                    $callSw = [Diagnostics.Stopwatch]::StartNew()
                     $res = switch ($usedAgent) {
                         'agy'    { Invoke-ProcessWithTimeout $exe @('-p', $prompt, '--model', 'gemini-4-neon-low', '--sandbox', '--output-format', 'json') $null $emptyDir $TimeoutSec }
                         'claude' { Invoke-ProcessWithTimeout $exe @('-p', '--model', 'claude-opus-5-5', '--effort', 'low', '--tools', '', '--permission-mode', 'dontAsk', '--output-format', 'json') $prompt $emptyDir $TimeoutSec }
                         'codex'  { Invoke-ProcessWithTimeout $exe @('exec', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="low"', '-s', 'read-only', '--skip-git-repo-check', '--output-last-message', $codexOut, '-C', $emptyDir, '-') $prompt $emptyDir $TimeoutSec }
                     }
+                    $callSec = [math]::Round($callSw.Elapsed.TotalSeconds, 1)
                     $payloadText = if ($usedAgent -eq 'codex' -and (Test-Path -LiteralPath $codexOut)) {
                         [IO.File]::ReadAllText($codexOut, [Text.Encoding]::UTF8)
                     } else { $res.Stdout }
@@ -603,8 +601,16 @@ if ($TriageFixture) {
                     } else {
                         Write-Warning "Triage call $callsMade ($($chunk.Count) items) agent failed (exit $($res.ExitCode)): $($res.Stderr)"
                     }
+                    $callTelemetry.Add([ordered]@{ n = $callsMade; items = $chunk.Count; sec = $callSec; exit = $res.ExitCode; valid = $chunkValid.Count; ok = $ok })
                     if (!$ok) {
                         $consecFails++
+                        if ($res.Stderr -and $res.Stderr -match $fatalRx) {
+                            Write-Warning "Triage fatal quota/auth error detected; stopping remaining $($stack.Count) chunk(s) cleanly."
+                            foreach ($r in $chunkValid) { $rawScored.Add($r) }
+                            $chunksFailed += (1 + $stack.Count)
+                            $hadChunkFallback = $true
+                            break
+                        }
                         # Adaptive bisection: split failing chunks > 10 items into halves to recover from timeout/length/poison items.
                         if ($chunk.Count -gt 10 -and ($callsMade + $stack.Count + 2) -le $maxCalls) {
                             $mid = [int][math]::Floor($chunk.Count / 2)
@@ -725,6 +731,7 @@ $out = [ordered]@{
     callsMade = $callsMade
     chunksBisected = $chunksBisected
     chunksFailed = $chunksFailed
+    calls = @($callTelemetry)
     top = @($picked | ForEach-Object {
         $sn = if ($_.lead.PSObject.Properties['Snippet'] -and $_.lead.Snippet) { [string]$_.lead.Snippet } else { '' }
         [ordered]@{

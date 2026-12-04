@@ -20,3 +20,29 @@ function Get-LeadKey([string] $Url) {
     $query = @($u.Query.TrimStart('?') -split '&' | Where-Object { $_ -and $_ -notmatch '^(utm_[a-z]+|ref|ref_src|share|spm|fbclid|gclid|si)=' } | Sort-Object) -join '&'
     $hostName + $path.TrimEnd('/') + $(if ($query) { "?$query" })
 }
+
+# Shared engagement parser for trailing source tags (Reddit upvotes, HN/Lobsters points, GH daily stars, Trendshift rank).
+function Get-LeadEngagement([string] $Title) {
+    if (!$Title) { return 0.0 }
+    if ($Title -match '\[r/\w+\s+(\d+)\]\s*$') { return [double]$Matches[1] }
+    if ($Title -match '\[(\d+)\]\s*$') { return [double]$Matches[1] }
+    if ($Title -match '\[\+(\d+)\s+stars\s+(today|this week|this month)\]') {
+        $n = [double]$Matches[1]
+        $d = switch ($Matches[2]) { 'today' { 1.0 } 'this week' { 7.0 } default { 30.0 } }
+        return ($n / $d)
+    }
+    if ($Title -match '\[Trendshift\s+#(\d+)\]') { return [math]::Max(1.0, 50.0 - [double]$Matches[1]) }
+    0.0
+}
+
+# Shared bare-prerelease detector: GitHub release tag with prerelease suffix and empty/boilerplate/<45-char notes.
+function Test-BarePrerelease([string] $Key, [string] $Snippet) {
+    if (!$Key -or $Key -notmatch '^gh-rel:[^/@#]+/[^/@#]+@(.+)$') { return $false }
+    $tag = $Matches[1]
+    $isPre = ($tag -match '(?i)(?:^|[-._])(alpha|beta|rc|nightly|canary|dev|pre|preview)(?:[-._]?[A-Za-z0-9])*$') -or
+             ($tag -match '(?i)(?<=\d)(?:a|b|rc)\d+$')
+    if (!$isPre) { return $false }
+    $s = if ($Snippet) { $Snippet.Trim() } else { '' }
+    if (!$s -or $s.Length -lt 45 -or $s -match '(?i)^release\s+v?[\w.-]+$') { return $true }
+    $false
+}

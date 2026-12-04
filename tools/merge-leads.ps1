@@ -41,11 +41,14 @@ function Get-IdentityKey([string] $Link) {
 
 # Extract a canonical GitHub/arXiv/HuggingFace URL from a discussion snippet when Project is missing.
 # Rejects truncated URLs (e.g. "..." or Unicode ellipsis) and non-repo GitHub/HuggingFace routes.
+# Returns @{ Url; Mergeable } where Mergeable=$false for issue/PR/blob subpaths or multi-repo comparison snippets.
 $ghReserved = '^(settings|orgs|topics|sponsors|features|marketplace|explore|login|signup|issues|pulls|notifications|about|pricing|enterprise|security|site|collections|events|trending|search|apps|new|codespaces)$'
 $hfReserved = '^(papers|datasets|spaces|collections|docs|settings|login|join|models|pricing|enterprise|tasks|organizations|blog|posts|hub)$'
 function Extract-SnippetProject([string] $Snippet) {
     if (!$Snippet) { return $null }
-    $rx = 'https?://(?:github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/releases/tag/[A-Za-z0-9_.%/@-]+)?|arxiv\.org/(?:abs|pdf|html)/\d{4}\.\d{4,5}|huggingface\.co/(?:papers/\d{4}\.\d{4,5}|(?:datasets|spaces)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))'
+    $rx = 'https?://(?:github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/[^\s)\]"'']+)?|arxiv\.org/(?:abs|pdf|html)/\d{4}\.\d{4,5}|huggingface\.co/(?:papers/\d{4}\.\d{4,5}|(?:datasets|spaces)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))'
+    $found = [Collections.Generic.List[object]]::new()
+    $distinctKeys = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($m in [regex]::Matches($Snippet, $rx, [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
         $raw = $m.Value
         if ($raw.Contains('..')) { continue }
@@ -53,34 +56,34 @@ function Extract-SnippetProject([string] $Snippet) {
         if ($after -lt $Snippet.Length -and $Snippet[$after] -eq [char]0x2026) { continue }
         $cand = $raw.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '"', "'")
         if ($cand.Contains('..') -or $cand.EndsWith('/')) { continue }
-        if ($cand -match '(?i)^https?://github\.com/([^/]+)/([^/]+)') {
-            $owner = $Matches[1]; $repo = $Matches[2]
+        $isSubpath = $false
+        if ($cand -match '(?i)^https?://github\.com/([^/]+)/([^/]+)(/.*)?$') {
+            $owner = $Matches[1]; $repo = $Matches[2]; $rest = [string]$Matches[3]
             if ($owner -match $ghReserved -or $repo -match '^\.+$') { continue }
+            if ($rest -and $rest -notmatch '(?i)^/releases/tag/[^/]') { $isSubpath = $true }
         } elseif ($cand -match '(?i)^https?://huggingface\.co/([^/]+)/([^/]+)$') {
             if ($Matches[1] -match $hfReserved -and !($Matches[1] -ieq 'papers' -and $Matches[2] -match '^\d{4}\.\d{4,5}$')) { continue }
         }
-        return $cand
+        $ck = Get-IdentityKey $cand
+        if (!$ck) { continue }
+        [void]$distinctKeys.Add($ck)
+        $found.Add([pscustomobject]@{ Url = $cand; Key = $ck; IsSubpath = $isSubpath })
     }
-    $null
+    if ($found.Count -eq 0) { return $null }
+    $first = $found[0]
+    $mergeable = (!$first.IsSubpath) -and ($distinctKeys.Count -eq 1)
+    [pscustomobject]@{ Url = $first.Url; Key = $first.Key; Mergeable = $mergeable }
 }
 
 # Normalized title key for deduplicating cross-posted discussion-only threads (no external project link).
+# Excludes generic recurring community thread titles to avoid false merges across unrelated discussions.
+$genericTitleRx = '(?i)\b(weekly|daily|monthly|megathread|self[- ]?promotion|showcase thread|what is the best|what are your|how do you use|anyone else)\b'
 function Get-DiscussionTitleKey([string] $Title) {
-    if (!$Title) { return $null }
+    if (!$Title -or $Title -match $genericTitleRx) { return $null }
     $t = ($Title -replace '\s*\[(?:r/\w+\s+\d+|\d+|\+\d+\s+stars\s+[^\]]+|Trendshift\s+#\d+|\d+\s+installs[^\]]*)\]\s*$', '').ToLowerInvariant()
     $t = ([regex]::Replace($t, '[^a-z0-9\u4e00-\u9fff]+', ' ')).Trim()
     if ($t.Length -lt 24) { return $null }
     "title:$t"
-}
-
-# Bare prerelease = GitHub release tag with alpha/beta/rc/nightly/canary/dev/pre/preview suffix and empty or boilerplate release notes.
-function Test-BarePrerelease([string] $Key, [string] $Snippet) {
-    if (!$Key -or $Key -notmatch '^gh-rel:[^/@#]+/[^/@#]+@(.+)$') { return $false }
-    $tag = $Matches[1]
-    if ($tag -notmatch '(?i)(?:^|[-._])(alpha|beta|rc|nightly|canary|dev|pre|preview)(?:[-._][A-Za-z0-9]+)*$') { return $false }
-    $s = if ($Snippet) { $Snippet.Trim() } else { '' }
-    if (!$s -or $s.Length -lt 45 -or $s -match '(?i)^release\s+v?[\w.-]+$') { return $true }
-    $false
 }
 
 function Get-OriginalScore([string] $Title, [string] $Link) {
@@ -123,22 +126,26 @@ $meta = foreach ($s in $shards) {
         $effProject = $lead.Project
         $projectKey = Get-IdentityKey $lead.Project
         $urlKey = Get-IdentityKey $lead.Url
+        $discSelfKey = $null
+        try { if ($lead.Url) { $discSelfKey = Get-LeadKey ([string]$lead.Url) } } catch { }
         $fromSnippet = $false
         if (!$projectKey -and !$urlKey -and $leadSnip) {
-            $snipProj = Extract-SnippetProject $leadSnip
-            if ($snipProj) {
-                $snipKey = Get-IdentityKey $snipProj
-                if ($snipKey) {
-                    $effProject = $snipProj
-                    $fromSnippet = $true
-                    # Only merge on snippet-extracted repo keys when unseen, so mentioning a known repo never sinks a new discussion.
-                    if (!$known.Contains($snipKey)) { $projectKey = $snipKey }
-                }
+            $snipInfo = Extract-SnippetProject $leadSnip
+            if ($snipInfo) {
+                $effProject = $snipInfo.Url
+                $fromSnippet = $true
+                # Only merge on snippet-extracted repo keys when unseen, single-repo, and not an issue/PR/blob subpath.
+                if ($snipInfo.Mergeable -and !$known.Contains($snipInfo.Key)) { $projectKey = $snipInfo.Key }
             }
         }
-        $keys = @($projectKey, $urlKey | Where-Object { $_ })
+        $keys = [Collections.Generic.List[string]]::new()
+        if ($projectKey) { $keys.Add($projectKey) }
+        if ($urlKey -and !$keys.Contains($urlKey)) { $keys.Add($urlKey) }
         $isDiscussionOnly = ($keys.Count -eq 0)
-        if ($isDiscussionOnly) { $keys = @(Get-LeadKey $lead.Url) }   # Keep discussion-only leads under their own key.
+        # For discussion-only or snippet-extracted rows, keep the discussion's own key as an alias so ledger (Known) and feedback (unwanted) still match.
+        if (($isDiscussionOnly -or $fromSnippet) -and $discSelfKey -and !$keys.Contains($discSelfKey)) { $keys.Add($discSelfKey) }
+        $leadTimeDto = $null
+        try { $leadTimeDto = [DateTimeOffset]::Parse([string]$lead.TimeUtc, [Globalization.CultureInfo]::InvariantCulture) } catch { }
         $titleKey = if ($isDiscussionOnly) { Get-DiscussionTitleKey ([string]$lead.Title) } else { $null }
 
         $group = $null
@@ -161,21 +168,27 @@ $meta = foreach ($s in $shards) {
         }
         if ($titleKey -and $byTitle.ContainsKey($titleKey)) {
             $tMatch = $byTitle[$titleKey]
-            if (!$group) {
-                $group = $tMatch
-            } elseif (![object]::ReferenceEquals($group, $tMatch)) {
-                foreach ($alias in $tMatch.Keys) {
-                    $byKey[$alias] = $group
-                    if (!$group.Keys.Contains($alias)) { $group.Keys.Add($alias) }
-                }
-                foreach ($tk in $tMatch.TitleKeys) {
-                    $byTitle[$tk] = $group
-                    if (!$group.TitleKeys.Contains($tk)) { $group.TitleKeys.Add($tk) }
+            $within24h = $true
+            if ($null -ne $leadTimeDto -and $null -ne $tMatch.FirstTimeDto) {
+                $within24h = ([math]::Abs(($leadTimeDto - $tMatch.FirstTimeDto).TotalHours) -le 24.0)
+            }
+            if ($within24h) {
+                if (!$group) {
+                    $group = $tMatch
+                } elseif (![object]::ReferenceEquals($group, $tMatch)) {
+                    foreach ($alias in $tMatch.Keys) {
+                        $byKey[$alias] = $group
+                        if (!$group.Keys.Contains($alias)) { $group.Keys.Add($alias) }
+                    }
+                    foreach ($tk in $tMatch.TitleKeys) {
+                        $byTitle[$tk] = $group
+                        if (!$group.TitleKeys.Contains($tk)) { $group.TitleKeys.Add($tk) }
+                    }
                 }
             }
         }
         if (!$group) {
-            $group = [pscustomobject]@{ Keys = [Collections.Generic.List[string]]::new(); TitleKeys = [Collections.Generic.List[string]]::new(); Row = $null; ProjectRank = 0; ProjectTime = $null }
+            $group = [pscustomobject]@{ Keys = [Collections.Generic.List[string]]::new(); TitleKeys = [Collections.Generic.List[string]]::new(); Row = $null; ProjectRank = 0; ProjectTime = $null; FirstTimeDto = $leadTimeDto }
         }
         foreach ($key in $keys) {
             if ($byKey.ContainsKey($key)) { continue }
@@ -202,6 +215,7 @@ $merged = foreach ($sighting in $sightings) {
     $row = $group.Row
     $isNew = !$row
     $snip = if ($lead.PSObject.Properties['Snippet'] -and $lead.Snippet) { [string]$lead.Snippet } else { '' }
+    $leadEng = Get-LeadEngagement ([string]$lead.Title)
     if ($isNew) {
         $isKnown = [bool]($group.Keys | Where-Object { $known.Contains($_) } | Select-Object -First 1)
         $knownRepoUpdate = $false
@@ -215,12 +229,13 @@ $merged = foreach ($sighting in $sightings) {
         $row = [pscustomobject]@{
             Key = $sighting.Key; Known = $isKnown; KnownRepoUpdate = $knownRepoUpdate
             TimeUtc = $time; Title = $lead.Title; Url = $lead.Url; Project = $null; Sources = @($lead.Source)
-            Snippet = $snip
+            Snippet = $snip; MaxEngagement = $leadEng
         }
         $group.Row = $row
     } else {
         if ($lead.Source -notin $row.Sources) { $row.Sources += $lead.Source }
         if ($snip.Length -gt ([string]$row.Snippet).Length) { $row.Snippet = $snip }
+        if ($leadEng -gt [double]$row.MaxEngagement) { $row.MaxEngagement = $leadEng }
         if ($time -gt $row.TimeUtc) {
             $row.TimeUtc = $time
             $row.Title = $lead.Title

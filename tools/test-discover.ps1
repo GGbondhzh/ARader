@@ -741,6 +741,43 @@ Check 'merge-leads extracts snippet Project links, deduplicates cross-posts with
         if ($crossDisc.Count -ne 1 -or $crossDisc[0].Snippet -notlike '*much longer*') { throw "Title cross-post dedup failed: count=$($crossDisc.Count)" }
         if ($bareAlpha.Count -ne 1 -or $bareAlpha[0].IsBarePrerelease -ne $true -or $bareAlpha[0].Score -ge $realBeta[0].Score) { throw "Bare prerelease penalty failed: alpha=$($bareAlpha[0].Score) beta=$($realBeta[0].Score)" }
         if ($realBeta.Count -ne 1 -or $realBeta[0].IsBarePrerelease -ne $false) { throw 'Substantive beta should not be flagged as bare prerelease' }
+
+        # V2 / H2: discussion own key (reddit:aaa111) stays aliased when snippet extracts unseen gh:org/newrepo -> Known and unwanted feedback still hit!
+        $ledgerH2 = Join-Path $dir 'ledger-h2.jsonl'
+        Set-Content -LiteralPath $ledgerH2 -Value '{"key":"reddit:aaa111"}' -Encoding ascii
+        $fbH2 = Join-Path $dir 'fb-h2.jsonl'
+        Set-Content -LiteralPath $fbH2 -Value '{"date":"2026-12-04","key":"reddit:aaa111","url":"https://www.reddit.com/r/ClaudeAI/comments/aaa111/","verdict":"unwanted","sources":["Reddit"],"note":"no"}' -Encoding ascii
+        $rowsH2 = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledgerH2 -Feedback $fbH2)
+        $h2Row = @($rowsH2 | Where-Object Key -eq 'gh:org/newrepo')
+        if ($h2Row.Count -ne 1 -or $h2Row[0].Known -ne $true -or $h2Row[0].Feedback -ne -10) {
+            throw "H2 discussion alias failed: Known=$($h2Row[0].Known) Feedback=$($h2Row[0].Feedback)"
+        }
+
+        # V2 / M1 + M2: MaxEngagement survives later low-upvote cross-post; issue subpath and multi-repo snippets do NOT merge unrelated threads.
+        $dir2 = Join-Path $dir 'm1m2'
+        New-Item -ItemType Directory $dir2 | Out-Null
+        $mLeads = @(
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t1; Title = 'Introducing Amazon Ergo agentic model [r/LocalLLaMA 1154]'; Url = 'https://www.reddit.com/r/LocalLLaMA/comments/e1/'; Project = $null; Snippet = 'Launch post' }
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t2; Title = 'Introducing Amazon Ergo agentic model [r/tiny 3]'; Url = 'https://www.reddit.com/r/tiny/comments/e2/'; Project = $null; Snippet = 'Crosspost' }
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t1; Title = 'Bug A in llama.cpp [r/LocalLLaMA 10]'; Url = 'https://www.reddit.com/r/LocalLLaMA/comments/i1/'; Project = $null; Snippet = 'See https://github.com/ggml-org/llama.cpp/issues/101' }
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t2; Title = 'Bug B in llama.cpp [r/LocalLLaMA 12]'; Url = 'https://www.reddit.com/r/LocalLLaMA/comments/i2/'; Project = $null; Snippet = 'See https://github.com/ggml-org/llama.cpp/security/advisories/GHSA-1111' }
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t1; Title = 'Comparing two agent tools [r/ClaudeAI 5]'; Url = 'https://www.reddit.com/r/ClaudeAI/comments/c1/'; Project = $null; Snippet = 'I built https://github.com/me/toolA vs https://github.com/other/toolB' }
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t2; Title = 'Another review of toolA [r/ClaudeAI 6]'; Url = 'https://www.reddit.com/r/ClaudeAI/comments/c2/'; Project = $null; Snippet = 'Checking https://github.com/me/toolA and https://github.com/other/toolC' }
+        )
+        [IO.File]::WriteAllText((Join-Path $dir2 'discover-m.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ source = 'Reddit'; since = $t1; until = $t2; leads = $mLeads })), [Text.UTF8Encoding]::new($false))
+        $mRows = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir2 -Ledger (Join-Path $dir2 'none.jsonl') -Feedback (Join-Path $dir2 'none.jsonl'))
+        $ergoRow = @($mRows | Where-Object { $_.Key -in 'reddit:e1', 'reddit:e2' })
+        $issRows = @($mRows | Where-Object { $_.Key -in 'reddit:i1', 'reddit:i2' })
+        $cmpRows = @($mRows | Where-Object { $_.Key -in 'reddit:c1', 'reddit:c2' })
+        if ($ergoRow.Count -ne 1 -or [double]$ergoRow[0].MaxEngagement -ne 1154) { throw "M1 MaxEngagement failed: count=$($ergoRow.Count) maxEng=$($ergoRow[0].MaxEngagement)" }
+        if ($issRows.Count -ne 2) { throw "M2 issue/security-advisory subpaths should not merge: count=$($issRows.Count)" }
+        if ($cmpRows.Count -ne 2) { throw "M2 multi-repo comparison snippets should not merge: count=$($cmpRows.Count)" }
+        # L1 ReDoS check: linear prerelease regex finishes immediately on a long non-matching tag.
+        . (Join-Path $PSScriptRoot 'lead-key.ps1')
+        $swPre = [Diagnostics.Stopwatch]::StartNew()
+        $redosRes = Test-BarePrerelease ('gh-rel:org/tool@v1.0.0-alpha.' + ('a' * 40) + '+build') ''
+        $swPre.Stop()
+        if ($redosRes -ne $false -or $swPre.ElapsedMilliseconds -gt 500) { throw "L1 ReDoS check failed: res=$redosRes ms=$($swPre.ElapsedMilliseconds)" }
         $true
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
@@ -801,8 +838,10 @@ Check 'triage-leads stratifies pool over MaxItems, drops bare prereleases, caps 
         $true
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
-if ($PSVersionTable.PSVersion.Major -ge 7 -and (Get-Command node -CommandType Application -ErrorAction SilentlyContinue)) {
-Check 'triage-leads adaptively bisects failing chunks > 10 items to recover full LLM coverage' {
+$onWinTest = $PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows
+# Guarded off Windows because cmd.exe %* truncates multiline JSON args in fake agy.cmd (real agy.exe is native PE).
+if ($PSVersionTable.PSVersion.Major -ge 7 -and !$onWinTest -and (Get-Command node -CommandType Application -ErrorAction SilentlyContinue)) {
+Check 'triage-leads adaptively bisects failing chunks > 10 items, logs per-call telemetry, and halts immediately on fatal quota error' {
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("triage-bisect-" + [guid]::NewGuid().ToString('N'))
     $bin = Join-Path $dir 'bin'
     New-Item -ItemType Directory -Force $dir, $bin | Out-Null
@@ -815,20 +854,16 @@ const prompt = idx >= 0 ? process.argv[idx + 1] : '';
 const m = prompt.match(/Input items:\s*(\[[\s\S]*\])$/);
 if (!m) process.exit(2);
 const items = JSON.parse(m[1]);
+if (process.env.MOCK_AGY_FATAL === '1') { process.stderr.write('Error: 429 quota exceeded'); process.exit(1); }
 if (items.length > 12) { process.stderr.write('simulated timeout on oversized chunk'); process.exit(1); }
 const out = items.map(it => ({ id: it.id, track: 'tool', score: 4, entities: ['Demo'], why: 'ok', suspicious: '' }));
 console.log(JSON.stringify({ status: 'SUCCESS', response: JSON.stringify(out) }));
 '@
-        $onWin = $PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows
-        if ($onWin) {
-            Set-Content -LiteralPath (Join-Path $bin 'agy.cmd') -Encoding ascii -Value "@echo off`r`nnode `"$mockJs`" %*`r`n"
-        } else {
-            $shPath = Join-Path $bin 'agy'
-            Set-Content -LiteralPath $shPath -Encoding ascii -Value "#!/bin/sh`nexec node `"$mockJs`" `"`$@`"`n"
-            & chmod +x $shPath
-        }
-        $sep = if ($onWin) { ';' } else { ':' }
-        $env:PATH = "$bin$sep$oldPath"
+        $shPath = Join-Path $bin 'agy'
+        Set-Content -LiteralPath $shPath -Encoding ascii -Value "#!/bin/sh`nexec node `"$mockJs`" `"`$@`"`n"
+        & chmod +x $shPath
+        $env:PATH = "$bin`:$oldPath"
+        $env:MOCK_AGY_FATAL = '0'
         $t = '2026-12-03T10:00:00Z'
         $leads = @(for ($i = 1; $i -le 22; $i++) {
             [ordered]@{ Key = "example.org/item$i"; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = "AI tool $i"; Url = "https://example.org/item$i"; Project = "https://example.org/item$i"; Sources = @('Show HN'); Snippet = 'bench'; Score = 4 }
@@ -836,11 +871,19 @@ console.log(JSON.stringify({ status: 'SUCCESS', response: JSON.stringify(out) })
         [IO.File]::WriteAllText((Join-Path $dir 'merged.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ mergedUtc = $t; shards = @(); leads = $leads })), [Text.UTF8Encoding]::new($false))
         $null = & (Join-Path $PSScriptRoot 'triage-leads.ps1') -Dir $dir -Agent agy -NoQuotaGuard -ChunkSize 22 -Top 5 -WarningAction SilentlyContinue
         $doc = Get-Content -Raw (Join-Path $dir 'triaged.json') | ConvertFrom-Json
-        if ($doc.mode -cne 'llm' -or $doc.validCount -ne 22 -or $doc.fallbackCount -ne 0 -or $doc.chunksBisected -lt 1 -or $doc.chunksFailed -ne 0) {
-            throw "Adaptive bisection failed: mode=$($doc.mode) valid=$($doc.validCount) fb=$($doc.fallbackCount) bisected=$($doc.chunksBisected) failed=$($doc.chunksFailed)"
+        if ($doc.mode -cne 'llm' -or $doc.validCount -ne 22 -or $doc.fallbackCount -ne 0 -or $doc.chunksBisected -lt 1 -or $doc.chunksFailed -ne 0 -or @($doc.calls).Count -ne 3) {
+            throw "Adaptive bisection failed: mode=$($doc.mode) valid=$($doc.validCount) fb=$($doc.fallbackCount) bisected=$($doc.chunksBisected) failed=$($doc.chunksFailed) calls=$(@($doc.calls).Count)"
+        }
+        # M3: fatal quota error must stop after 1 call instead of bisecting or retrying all chunks.
+        $env:MOCK_AGY_FATAL = '1'
+        $null = & (Join-Path $PSScriptRoot 'triage-leads.ps1') -Dir $dir -Agent agy -NoQuotaGuard -ChunkSize 10 -Top 5 -WarningAction SilentlyContinue
+        $doc2 = Get-Content -Raw (Join-Path $dir 'triaged.json') | ConvertFrom-Json
+        if ($doc2.mode -cne 'rule-fallback' -or $doc2.callsMade -ne 1) {
+            throw "Fatal quota circuit breaker failed: mode=$($doc2.mode) callsMade=$($doc2.callsMade)"
         }
         $true
     } finally {
+        $env:MOCK_AGY_FATAL = $null
         $env:PATH = $oldPath
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
