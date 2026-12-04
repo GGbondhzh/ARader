@@ -39,6 +39,50 @@ function Get-IdentityKey([string] $Link) {
     } catch { }   # An invalid link cannot supply an identity.
 }
 
+# Extract a canonical GitHub/arXiv/HuggingFace URL from a discussion snippet when Project is missing.
+# Rejects truncated URLs (e.g. "..." or Unicode ellipsis) and non-repo GitHub/HuggingFace routes.
+$ghReserved = '^(settings|orgs|topics|sponsors|features|marketplace|explore|login|signup|issues|pulls|notifications|about|pricing|enterprise|security|site|collections|events|trending|search|apps|new|codespaces)$'
+$hfReserved = '^(papers|datasets|spaces|collections|docs|settings|login|join|models|pricing|enterprise|tasks|organizations|blog|posts|hub)$'
+function Extract-SnippetProject([string] $Snippet) {
+    if (!$Snippet) { return $null }
+    $rx = 'https?://(?:github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+(?:/releases/tag/[A-Za-z0-9_.%/@-]+)?|arxiv\.org/(?:abs|pdf|html)/\d{4}\.\d{4,5}|huggingface\.co/(?:papers/\d{4}\.\d{4,5}|(?:datasets|spaces)/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+))'
+    foreach ($m in [regex]::Matches($Snippet, $rx, [Text.RegularExpressions.RegexOptions]::IgnoreCase)) {
+        $raw = $m.Value
+        if ($raw.Contains('..')) { continue }
+        $after = $m.Index + $m.Length
+        if ($after -lt $Snippet.Length -and $Snippet[$after] -eq [char]0x2026) { continue }
+        $cand = $raw.TrimEnd('.', ',', ';', ':', '!', '?', ')', ']', '"', "'")
+        if ($cand.Contains('..') -or $cand.EndsWith('/')) { continue }
+        if ($cand -match '(?i)^https?://github\.com/([^/]+)/([^/]+)') {
+            $owner = $Matches[1]; $repo = $Matches[2]
+            if ($owner -match $ghReserved -or $repo -match '^\.+$') { continue }
+        } elseif ($cand -match '(?i)^https?://huggingface\.co/([^/]+)/([^/]+)$') {
+            if ($Matches[1] -match $hfReserved -and !($Matches[1] -ieq 'papers' -and $Matches[2] -match '^\d{4}\.\d{4,5}$')) { continue }
+        }
+        return $cand
+    }
+    $null
+}
+
+# Normalized title key for deduplicating cross-posted discussion-only threads (no external project link).
+function Get-DiscussionTitleKey([string] $Title) {
+    if (!$Title) { return $null }
+    $t = ($Title -replace '\s*\[(?:r/\w+\s+\d+|\d+|\+\d+\s+stars\s+[^\]]+|Trendshift\s+#\d+|\d+\s+installs[^\]]*)\]\s*$', '').ToLowerInvariant()
+    $t = ([regex]::Replace($t, '[^a-z0-9\u4e00-\u9fff]+', ' ')).Trim()
+    if ($t.Length -lt 24) { return $null }
+    "title:$t"
+}
+
+# Bare prerelease = GitHub release tag with alpha/beta/rc/nightly/canary/dev/pre/preview suffix and empty or boilerplate release notes.
+function Test-BarePrerelease([string] $Key, [string] $Snippet) {
+    if (!$Key -or $Key -notmatch '^gh-rel:[^/@#]+/[^/@#]+@(.+)$') { return $false }
+    $tag = $Matches[1]
+    if ($tag -notmatch '(?i)(?:^|[-._])(alpha|beta|rc|nightly|canary|dev|pre|preview)(?:[-._][A-Za-z0-9]+)*$') { return $false }
+    $s = if ($Snippet) { $Snippet.Trim() } else { '' }
+    if (!$s -or $s.Length -lt 45 -or $s -match '(?i)^release\s+v?[\w.-]+$') { return $true }
+    $false
+}
+
 function Get-OriginalScore([string] $Title, [string] $Link) {
     $h = 0
     $hostName = ''
@@ -68,16 +112,34 @@ if (Test-Path -LiteralPath $Ledger) {
 $shards = @(Get-ChildItem -LiteralPath $Dir -Filter 'discover-*.json' | Sort-Object Name)
 if (!$shards) { throw "No discover-*.json shards in $Dir" }
 $byKey = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+$byTitle = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
 $sightings = [Collections.Generic.List[object]]::new()
 $meta = foreach ($s in $shards) {
     $text = [IO.File]::ReadAllText($s.FullName, [Text.Encoding]::UTF8)
     $doc = Read-Json $text
     foreach ($lead in @($doc.leads)) {
         if (!$lead) { continue }
+        $leadSnip = if ($lead.PSObject.Properties['Snippet'] -and $lead.Snippet) { [string]$lead.Snippet } else { '' }
+        $effProject = $lead.Project
         $projectKey = Get-IdentityKey $lead.Project
         $urlKey = Get-IdentityKey $lead.Url
+        $fromSnippet = $false
+        if (!$projectKey -and !$urlKey -and $leadSnip) {
+            $snipProj = Extract-SnippetProject $leadSnip
+            if ($snipProj) {
+                $snipKey = Get-IdentityKey $snipProj
+                if ($snipKey) {
+                    $effProject = $snipProj
+                    $fromSnippet = $true
+                    # Only merge on snippet-extracted repo keys when unseen, so mentioning a known repo never sinks a new discussion.
+                    if (!$known.Contains($snipKey)) { $projectKey = $snipKey }
+                }
+            }
+        }
         $keys = @($projectKey, $urlKey | Where-Object { $_ })
-        if (!$keys.Count) { $keys = @(Get-LeadKey $lead.Url) }   # Keep discussion-only leads under their own key.
+        $isDiscussionOnly = ($keys.Count -eq 0)
+        if ($isDiscussionOnly) { $keys = @(Get-LeadKey $lead.Url) }   # Keep discussion-only leads under their own key.
+        $titleKey = if ($isDiscussionOnly) { Get-DiscussionTitleKey ([string]$lead.Title) } else { $null }
 
         $group = $null
         foreach ($key in $keys) {
@@ -89,21 +151,46 @@ $meta = foreach ($s in $shards) {
                 # A lead can connect a paper group and a repo group that were already seen separately.
                 foreach ($alias in $match.Keys) {
                     $byKey[$alias] = $group
-                    $group.Keys.Add($alias)
+                    if (!$group.Keys.Contains($alias)) { $group.Keys.Add($alias) }
+                }
+                foreach ($tk in $match.TitleKeys) {
+                    $byTitle[$tk] = $group
+                    if (!$group.TitleKeys.Contains($tk)) { $group.TitleKeys.Add($tk) }
+                }
+            }
+        }
+        if ($titleKey -and $byTitle.ContainsKey($titleKey)) {
+            $tMatch = $byTitle[$titleKey]
+            if (!$group) {
+                $group = $tMatch
+            } elseif (![object]::ReferenceEquals($group, $tMatch)) {
+                foreach ($alias in $tMatch.Keys) {
+                    $byKey[$alias] = $group
+                    if (!$group.Keys.Contains($alias)) { $group.Keys.Add($alias) }
+                }
+                foreach ($tk in $tMatch.TitleKeys) {
+                    $byTitle[$tk] = $group
+                    if (!$group.TitleKeys.Contains($tk)) { $group.TitleKeys.Add($tk) }
                 }
             }
         }
         if (!$group) {
-            $group = [pscustomobject]@{ Keys = [Collections.Generic.List[string]]::new(); Row = $null; ProjectRank = 0; ProjectTime = $null }
+            $group = [pscustomobject]@{ Keys = [Collections.Generic.List[string]]::new(); TitleKeys = [Collections.Generic.List[string]]::new(); Row = $null; ProjectRank = 0; ProjectTime = $null }
         }
         foreach ($key in $keys) {
             if ($byKey.ContainsKey($key)) { continue }
             $byKey.Add($key, $group)
             $group.Keys.Add($key)
         }
-        # An explicit Project-to-Url relationship takes precedence over a discussion's outbound link.
-        $projectRank = if ($projectKey) { 1 + [int]($urlKey -and $urlKey -cne $projectKey) } else { 0 }
-        $sightings.Add([pscustomobject]@{ Lead = $lead; Key = $keys[0]; ProjectRank = $projectRank })
+        if ($titleKey) {
+            $byTitle[$titleKey] = $group
+            if (!$group.TitleKeys.Contains($titleKey)) { $group.TitleKeys.Add($titleKey) }
+        }
+        # Precedence: explicit Project+Url (3) > explicit Project (2) > snippet-extracted Project (1) > none (0).
+        $projectRank = if ($lead.Project -and $projectKey) { 2 + [int]($urlKey -and $urlKey -cne $projectKey) }
+            elseif ($fromSnippet -and $effProject) { 1 }
+            else { 0 }
+        $sightings.Add([pscustomobject]@{ Lead = $lead; Key = $keys[0]; ProjectRank = $projectRank; EffectiveProject = $effProject; MergeByProjectKey = [bool]$projectKey })
     }
     [pscustomobject]@{ shard = $s.Name; source = $doc.source; fetchedUtc = $doc.fetchedUtc; leads = @($doc.leads).Count }
 }
@@ -144,8 +231,8 @@ $merged = foreach ($sighting in $sightings) {
         ($sighting.ProjectRank -gt 0 -and $sighting.ProjectRank -eq $group.ProjectRank -and $time -gt $group.ProjectTime)) {
         $group.ProjectRank = $sighting.ProjectRank
         $group.ProjectTime = $time
-        $row.Project = $lead.Project
-        $row.Key = $sighting.Key
+        $row.Project = $sighting.EffectiveProject
+        if ($sighting.MergeByProjectKey) { $row.Key = $sighting.Key }
     }
     if ($isNew) { $row }
 }
@@ -156,6 +243,8 @@ $feedbackState = Read-FeedbackState $Feedback
 foreach ($row in $merged) {
     $score = Get-OriginalScore $row.Title $(if ($row.Project) { $row.Project } else { $row.Url })
     if (@($row.Sources | Where-Object { $_ -ne $installOnly }).Count -eq 0) { $score -= 4 }
+    $isBarePre = Test-BarePrerelease ([string]$row.Key) ([string]$row.Snippet)
+    if ($isBarePre) { $score -= 5 }
     $adjustment = 0
     foreach ($source in $row.Sources) {
         if ($source -and $feedbackState.Sources.ContainsKey($source)) {
@@ -177,6 +266,7 @@ foreach ($row in $merged) {
         }
     }
     $score += $adjustment
+    $row | Add-Member -NotePropertyName IsBarePrerelease -NotePropertyValue $isBarePre -Force
     $row | Add-Member -NotePropertyName Feedback -NotePropertyValue $adjustment
     $row | Add-Member -NotePropertyName Score -NotePropertyValue $score -Force
 }

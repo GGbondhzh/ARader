@@ -699,4 +699,151 @@ Check 'triage-leads validates IDs, normalizes platforms, fills missing IDs via r
         $true
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
+Check 'merge-leads extracts snippet Project links, deduplicates cross-posts without sinking known-repo discussions, and flags bare prereleases' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("merge-harden-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $dir | Out-Null
+    try {
+        $t1 = '2026-12-03T10:00:00Z'; $t2 = '2026-12-03T11:00:00Z'
+        $leads = @(
+            # Two Reddit cross-posts linking an unseen repo only in Snippet -> should merge into one gh:org/newrepo row
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t1; Title = 'Ported minifier to Rust [r/ClaudeAI 5]'; Url = 'https://www.reddit.com/r/ClaudeAI/comments/aaa111/'; Project = $null; Snippet = 'Repo: https://github.com/org/newrepo full benchmark inside' }
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t2; Title = 'A Rust skill that proves nothing changed [r/ClaudeCode 9]'; Url = 'https://www.reddit.com/r/ClaudeCode/comments/bbb222/'; Project = $null; Snippet = 'Code at https://github.com/org/newrepo.' }
+            # Discussion casually mentioning an already-known repo in Snippet -> keeps discussion key and Known=$false, still gets Project
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t1; Title = 'Workflow lesson using known tool [r/ClaudeAI 20]'; Url = 'https://www.reddit.com/r/ClaudeAI/comments/ccc333/'; Project = $null; Snippet = 'See https://github.com/known/cli for context' }
+            # Truncated URLs (mid-repo "..." and Unicode ellipsis) and reserved HF routes must NOT be extracted; 3-segment HF datasets work.
+            [pscustomobject]@{ Source = 'V2EX'; TimeUtc = $t1; Title = 'Truncated snippet repo test'; Url = 'https://www.v2ex.com/t/999001'; Project = $null; Snippet = 'Link https://github.com/user/my-rep... truncated' }
+            [pscustomobject]@{ Source = 'V2EX'; TimeUtc = $t1; Title = 'HF reserved route test'; Url = 'https://www.v2ex.com/t/999002'; Project = $null; Snippet = 'Read https://huggingface.co/docs/transformers for details' }
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t1; Title = 'HF dataset release [r/LocalLLaMA 20]'; Url = 'https://www.reddit.com/r/LocalLLaMA/comments/hf1111/'; Project = $null; Snippet = 'Dataset: https://huggingface.co/datasets/allenai/dolma' }
+            # Identical discussion-only cross-post titles across two Reddit threads -> merge into one row with reddit key
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t1; Title = 'Codex as the boss orchestrating multiple coding agents cleanly [r/Codex 3]'; Url = 'https://www.reddit.com/r/Codex/comments/ddd444/'; Project = $null; Snippet = 'short' }
+            [pscustomobject]@{ Source = 'Reddit'; TimeUtc = $t2; Title = 'Codex as the boss orchestrating multiple coding agents cleanly [r/ClaudeAI 7]'; Url = 'https://www.reddit.com/r/ClaudeAI/comments/eee555/'; Project = $null; Snippet = 'much longer first-hand explanation of orchestration setup' }
+            # Bare prerelease (empty/boilerplate notes) vs substantive beta release
+            [pscustomobject]@{ Source = 'Feeds'; TimeUtc = $t1; Title = '[Tool Releases] 0.175.0-alpha.26'; Url = 'https://github.com/known/cli/releases/tag/rust-v0.175.0-alpha.26'; Project = 'https://github.com/known/cli/releases/tag/rust-v0.175.0-alpha.26'; Snippet = 'Release 0.175.0-alpha.26' }
+            [pscustomobject]@{ Source = 'Feeds'; TimeUtc = $t2; Title = '[Tool Releases] 0.175.0-beta.1'; Url = 'https://github.com/known/cli/releases/tag/rust-v0.175.0-beta.1'; Project = 'https://github.com/known/cli/releases/tag/rust-v0.175.0-beta.1'; Snippet = 'Major beta release adding native MCP streamable HTTP transport and sandboxed hooks.' }
+        )
+        [IO.File]::WriteAllText((Join-Path $dir 'discover-mixed.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ source = 'Mixed'; since = $t1; until = $t2; leads = $leads })), [Text.UTF8Encoding]::new($false))
+        $ledger = Join-Path $dir 'ledger.jsonl'
+        Set-Content -LiteralPath $ledger -Value '{"key":"gh:known/cli"}' -Encoding ascii
+        $rows = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger -Feedback (Join-Path $dir 'none.jsonl'))
+        $mergedRepo = @($rows | Where-Object Key -eq 'gh:org/newrepo')
+        $knownDisc = @($rows | Where-Object Key -eq 'reddit:ccc333')
+        $truncRow = @($rows | Where-Object Key -eq 'v2ex.com/t/999001')
+        $hfDocRow = @($rows | Where-Object Key -eq 'v2ex.com/t/999002')
+        $hfDsRow = @($rows | Where-Object { $_.Project -ceq 'https://huggingface.co/datasets/allenai/dolma' })
+        $crossDisc = @($rows | Where-Object { $_.Key -in 'reddit:ddd444', 'reddit:eee555' })
+        $bareAlpha = @($rows | Where-Object Key -eq 'gh-rel:known/cli@rust-v0.175.0-alpha.26')
+        $realBeta = @($rows | Where-Object Key -eq 'gh-rel:known/cli@rust-v0.175.0-beta.1')
+        if ($mergedRepo.Count -ne 1 -or $mergedRepo[0].Project -cne 'https://github.com/org/newrepo') { throw "Snippet repo merge failed: $($mergedRepo | ConvertTo-Json -Compress)" }
+        if ($knownDisc.Count -ne 1 -or $knownDisc[0].Known -ne $false -or $knownDisc[0].Project -cne 'https://github.com/known/cli') { throw "Known-repo discussion guard failed: $($knownDisc | ConvertTo-Json -Compress)" }
+        if ($truncRow.Count -ne 1 -or $truncRow[0].Project) { throw "Truncated URL should not become Project: $($truncRow | ConvertTo-Json -Compress)" }
+        if ($hfDocRow.Count -ne 1 -or $hfDocRow[0].Project) { throw "Reserved HF route should not become Project: $($hfDocRow | ConvertTo-Json -Compress)" }
+        if ($hfDsRow.Count -ne 1) { throw "3-segment HF dataset URL extraction failed: count=$($hfDsRow.Count)" }
+        if ($crossDisc.Count -ne 1 -or $crossDisc[0].Snippet -notlike '*much longer*') { throw "Title cross-post dedup failed: count=$($crossDisc.Count)" }
+        if ($bareAlpha.Count -ne 1 -or $bareAlpha[0].IsBarePrerelease -ne $true -or $bareAlpha[0].Score -ge $realBeta[0].Score) { throw "Bare prerelease penalty failed: alpha=$($bareAlpha[0].Score) beta=$($realBeta[0].Score)" }
+        if ($realBeta.Count -ne 1 -or $realBeta[0].IsBarePrerelease -ne $false) { throw 'Substantive beta should not be flagged as bare prerelease' }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Check 'triage-leads stratifies pool over MaxItems, drops bare prereleases, caps fallback below Tier 1, and enforces per-repo diversity' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("triage-harden-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $dir | Out-Null
+    try {
+        $t = '2026-12-03T10:00:00Z'
+        $leads = [Collections.Generic.List[object]]::new()
+        # 10 high-RuleScore Reddit posts (would crowd out V2EX/Feeds under naive Top-N by RuleScore)
+        for ($i = 1; $i -le 10; $i++) {
+            $leads.Add([ordered]@{ Key = "reddit:r$i"; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = "Claude agent post $i [r/ClaudeAI 1]"; Url = "https://www.reddit.com/r/ClaudeAI/comments/r$i/"; Project = $null; Sources = @('Reddit'); Snippet = ''; Score = 4; IsBarePrerelease = $false })
+        }
+        # 1 high-upvote non-keyword Reddit post with low RuleScore (-2) -> should survive stratified Reddit bucket via engagement
+        $leads.Add([ordered]@{ Key = 'reddit:ergo1'; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = 'Introducing Amazon Ergo [r/LocalLLaMA 1154]'; Url = 'https://www.reddit.com/r/LocalLLaMA/comments/ergo1/'; Project = $null; Sources = @('Reddit'); Snippet = ''; Score = -2; IsBarePrerelease = $false })
+        # 1 low-RuleScore V2EX post and 1 low-RuleScore Feeds post -> must survive MaxItems=6 stratification
+        $leads.Add([ordered]@{ Key = 'v2ex.com/t/1'; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = 'MiniMax M4 real user benchmark'; Url = 'https://www.v2ex.com/t/1'; Project = $null; Sources = @('V2EX'); Snippet = ''; Score = -3; IsBarePrerelease = $false })
+        $leads.Add([ordered]@{ Key = 'blog.example/cursor'; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = '[Simon Willison] Grok Build (previously Cursor)'; Url = 'https://blog.example/cursor'; Project = 'https://blog.example/cursor'; Sources = @('Feeds'); Snippet = 'Renamed'; Score = -1; IsBarePrerelease = $false })
+        # 1 bare prerelease -> must be dropped before entering triage
+        $leads.Add([ordered]@{ Key = 'gh-rel:openai/codex@rust-v0.175.0-alpha.26'; Known = $false; KnownRepoUpdate = $true; TimeUtc = $t; Title = '[Codex] 0.175.0-alpha.26'; Url = 'https://github.com/openai/codex/releases/tag/rust-v0.175.0-alpha.26'; Project = 'https://github.com/openai/codex/releases/tag/rust-v0.175.0-alpha.26'; Sources = @('Feeds'); Snippet = 'Release 0.175.0-alpha.26'; Score = -1; IsBarePrerelease = $true })
+        [IO.File]::WriteAllText((Join-Path $dir 'merged.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ mergedUtc = $t; shards = @(); leads = @($leads) })), [Text.UTF8Encoding]::new($false))
+        $fxAll6 = @(for ($i = 1; $i -le 6; $i++) { @{ id = ('T{0:D3}' -f $i); track = 'experience'; score = 4; entities = @(); why = 'ok'; suspicious = '' } })
+        $fx1Path = Join-Path $dir 'fx1.json'
+        [IO.File]::WriteAllText($fx1Path, (ConvertTo-Json -InputObject $fxAll6 -Depth 4), [Text.UTF8Encoding]::new($false))
+        $null = & (Join-Path $PSScriptRoot 'triage-leads.ps1') -Dir $dir -MaxItems 6 -Top 6 -TriageFixture $fx1Path
+        $doc1 = Get-Content -Raw (Join-Path $dir 'triaged.json') | ConvertFrom-Json
+        $keys1 = @($doc1.top | ForEach-Object Key)
+        if ($doc1.droppedBarePrereleases -ne 1 -or $doc1.inputCount -ne 6 -or ('v2ex.com/t/1' -notin $keys1) -or ('blog.example/cursor' -notin $keys1) -or ('reddit:ergo1' -notin $keys1)) {
+            throw "Stratified pool failed: dropped=$($doc1.droppedBarePrereleases) input=$($doc1.inputCount) keys=$($keys1 -join ',')"
+        }
+
+        # Second check: partial fallback must NOT beat LLM Tier 1 (score=4), and per-repo cap allows at most 1 release per repo.
+        $leads2 = @(
+            [ordered]@{ Key = 'gh-rel:org/tool@v2.0'; Known = $false; KnownRepoUpdate = $true; TimeUtc = '2026-12-03T12:00:00Z'; Title = '[Tool] v2.0'; Url = 'https://github.com/org/tool/releases/tag/v2.0'; Project = 'https://github.com/org/tool/releases/tag/v2.0'; Sources = @('Feeds'); Snippet = 'Substantive v2.0 release notes with hook support'; Score = 5 }
+            [ordered]@{ Key = 'gh-rel:org/tool@v1.9'; Known = $false; KnownRepoUpdate = $true; TimeUtc = '2026-12-03T11:00:00Z'; Title = '[Tool] v1.9'; Url = 'https://github.com/org/tool/releases/tag/v1.9'; Project = 'https://github.com/org/tool/releases/tag/v1.9'; Sources = @('Feeds'); Snippet = 'Substantive v1.9 release notes with CLI search'; Score = 5 }
+            [ordered]@{ Key = 'gh-rel:other/cli@v1.0'; Known = $false; KnownRepoUpdate = $true; TimeUtc = '2026-12-03T10:00:00Z'; Title = '[Other] v1.0'; Url = 'https://github.com/other/cli/releases/tag/v1.0'; Project = 'https://github.com/other/cli/releases/tag/v1.0'; Sources = @('Feeds'); Snippet = 'Substantive v1.0 release notes for other CLI'; Score = 5 }
+            [ordered]@{ Key = 'example.org/llm-official'; Known = $false; KnownRepoUpdate = $false; TimeUtc = '2026-12-03T09:00:00Z'; Title = 'LLM verified official change'; Url = 'https://example.org/llm-official'; Project = 'https://example.org/llm-official'; Sources = @('HN Broad'); Snippet = 'Major API deprecation'; Score = 1 }
+        )
+        [IO.File]::WriteAllText((Join-Path $dir 'merged.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ mergedUtc = $t; shards = @(); leads = $leads2 })), [Text.UTF8Encoding]::new($false))
+        $rng = [Random]::new(42); $sh = [object[]]::new(4); for ($i = 0; $i -lt 4; $i++) { $sh[$i] = $leads2[$i] }
+        for ($i = 3; $i -gt 0; $i--) { $j = $rng.Next($i + 1); $tmp = $sh[$i]; $sh[$i] = $sh[$j]; $sh[$j] = $tmp }
+        $fxRows = @()
+        for ($i = 0; $i -lt 4; $i++) {
+            $tid = 'T{0:D3}' -f ($i + 1)
+            $k = $sh[$i].Key
+            # Omit other/cli@v1.0 so it becomes rule-fallback; give both org/tool releases score=5 and llm-official score=4.
+            if ($k -eq 'gh-rel:org/tool@v2.0') { $fxRows += @{ id = $tid; track = 'official'; score = 5; entities = @('tool'); why = 'v2'; suspicious = '' } }
+            elseif ($k -eq 'gh-rel:org/tool@v1.9') { $fxRows += @{ id = $tid; track = 'official'; score = 5; entities = @('tool'); why = 'v1.9'; suspicious = '' } }
+            elseif ($k -eq 'example.org/llm-official') { $fxRows += @{ id = $tid; track = 'official'; score = 4; entities = @('api'); why = 'api dep'; suspicious = '' } }
+        }
+        $fxPath = Join-Path $dir 'fx2.json'
+        [IO.File]::WriteAllText($fxPath, (ConvertTo-Json -InputObject $fxRows -Depth 4), [Text.UTF8Encoding]::new($false))
+        $top2 = @(& (Join-Path $PSScriptRoot 'triage-leads.ps1') -Dir $dir -Top 2 -TriageFixture $fxPath)
+        $keys2 = @($top2 | ForEach-Object Key)
+        if ($keys2.Count -ne 2 -or ('gh-rel:org/tool@v2.0' -notin $keys2) -or ('example.org/llm-official' -notin $keys2) -or ('gh-rel:org/tool@v1.9' -in $keys2) -or ('gh-rel:other/cli@v1.0' -in $keys2)) {
+            throw "Fallback cap or per-repo diversity failed: $($keys2 -join ',')"
+        }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+if ($PSVersionTable.PSVersion.Major -ge 7 -and (Get-Command node -CommandType Application -ErrorAction SilentlyContinue)) {
+Check 'triage-leads adaptively bisects failing chunks > 10 items to recover full LLM coverage' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("triage-bisect-" + [guid]::NewGuid().ToString('N'))
+    $bin = Join-Path $dir 'bin'
+    New-Item -ItemType Directory -Force $dir, $bin | Out-Null
+    $oldPath = $env:PATH
+    try {
+        $mockJs = Join-Path $bin 'mock-agy.mjs'
+        Set-Content -LiteralPath $mockJs -Encoding ascii -Value @'
+const idx = process.argv.indexOf('-p');
+const prompt = idx >= 0 ? process.argv[idx + 1] : '';
+const m = prompt.match(/Input items:\s*(\[[\s\S]*\])$/);
+if (!m) process.exit(2);
+const items = JSON.parse(m[1]);
+if (items.length > 12) { process.stderr.write('simulated timeout on oversized chunk'); process.exit(1); }
+const out = items.map(it => ({ id: it.id, track: 'tool', score: 4, entities: ['Demo'], why: 'ok', suspicious: '' }));
+console.log(JSON.stringify({ status: 'SUCCESS', response: JSON.stringify(out) }));
+'@
+        $onWin = $PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows
+        if ($onWin) {
+            Set-Content -LiteralPath (Join-Path $bin 'agy.cmd') -Encoding ascii -Value "@echo off`r`nnode `"$mockJs`" %*`r`n"
+        } else {
+            $shPath = Join-Path $bin 'agy'
+            Set-Content -LiteralPath $shPath -Encoding ascii -Value "#!/bin/sh`nexec node `"$mockJs`" `"`$@`"`n"
+            & chmod +x $shPath
+        }
+        $sep = if ($onWin) { ';' } else { ':' }
+        $env:PATH = "$bin$sep$oldPath"
+        $t = '2026-12-03T10:00:00Z'
+        $leads = @(for ($i = 1; $i -le 22; $i++) {
+            [ordered]@{ Key = "example.org/item$i"; Known = $false; KnownRepoUpdate = $false; TimeUtc = $t; Title = "AI tool $i"; Url = "https://example.org/item$i"; Project = "https://example.org/item$i"; Sources = @('Show HN'); Snippet = 'bench'; Score = 4 }
+        })
+        [IO.File]::WriteAllText((Join-Path $dir 'merged.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ mergedUtc = $t; shards = @(); leads = $leads })), [Text.UTF8Encoding]::new($false))
+        $null = & (Join-Path $PSScriptRoot 'triage-leads.ps1') -Dir $dir -Agent agy -NoQuotaGuard -ChunkSize 22 -Top 5 -WarningAction SilentlyContinue
+        $doc = Get-Content -Raw (Join-Path $dir 'triaged.json') | ConvertFrom-Json
+        if ($doc.mode -cne 'llm' -or $doc.validCount -ne 22 -or $doc.fallbackCount -ne 0 -or $doc.chunksBisected -lt 1 -or $doc.chunksFailed -ne 0) {
+            throw "Adaptive bisection failed: mode=$($doc.mode) valid=$($doc.validCount) fb=$($doc.fallbackCount) bisected=$($doc.chunksBisected) failed=$($doc.chunksFailed)"
+        }
+        $true
+    } finally {
+        $env:PATH = $oldPath
+        Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+}
 if ($failures) { throw "$failures check(s) failed" }

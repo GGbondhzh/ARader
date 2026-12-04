@@ -11,7 +11,7 @@ param(
     [ValidateSet('auto', 'agy', 'claude', 'codex')] [string] $Agent = 'auto',
     [ValidateRange(1, 200)] [int] $Top = 12,
     [ValidateRange(1, 2000)] [int] $MaxItems = 400,
-    [ValidateRange(1, 200)] [int] $ChunkSize = 80,
+    [ValidateRange(1, 200)] [int] $ChunkSize = 35,
     [ValidateRange(10, 600)] [int] $TimeoutSec = 180,
     [int] $Seed = 42,
     [switch] $RuleFallback,
@@ -86,23 +86,164 @@ function Get-RuleTrack($Lead) {
     'tool'
 }
 
+function Test-BarePrereleaseLead($Lead) {
+    if ($Lead.PSObject.Properties['IsBarePrerelease'] -and $Lead.IsBarePrerelease) { return $true }
+    $k = [string]$Lead.Key
+    if (!$k -or $k -notmatch '^gh-rel:[^/@#]+/[^/@#]+@(.+)$') { return $false }
+    $tag = $Matches[1]
+    if ($tag -notmatch '(?i)(?:^|[-._])(alpha|beta|rc|nightly|canary|dev|pre|preview)(?:[-._][A-Za-z0-9]+)*$') { return $false }
+    $s = if ($Lead.PSObject.Properties['Snippet'] -and $Lead.Snippet) { ([string]$Lead.Snippet).Trim() } else { '' }
+    if (!$s -or $s.Length -lt 45 -or $s -match '(?i)^release\s+v?[\w.-]+$') { return $true }
+    $false
+}
+
+function Get-RepoFamilyKey([string] $Key) {
+    if (!$Key) { return $null }
+    if ($Key -match '^gh-rel:([^/@#]+/[^/@#]+)@') { return "gh:$($Matches[1])".ToLowerInvariant() }
+    if ($Key -match '^gh:([^/@#]+/[^/@#]+)$') { return "gh:$($Matches[1])".ToLowerInvariant() }
+    $null
+}
+
+function Get-TitleEngagement([string] $Title) {
+    if (!$Title) { return 0.0 }
+    if ($Title -match '\[r/\w+\s+(\d+)\]\s*$') { return [double]$Matches[1] }
+    if ($Title -match '\[(\d+)\]\s*$') { return [double]$Matches[1] }
+    if ($Title -match '\[\+(\d+)\s+stars\s+(today|this week|this month)\]') {
+        $n = [double]$Matches[1]
+        $d = switch ($Matches[2]) { 'today' { 1.0 } 'this week' { 7.0 } default { 30.0 } }
+        return ($n / $d)
+    }
+    if ($Title -match '\[Trendshift\s+#(\d+)\]') { return [math]::Max(1.0, 50.0 - [double]$Matches[1]) }
+    0.0
+}
+
+function Get-PrimarySource($Lead) {
+    $srcs = @($Lead.Sources)
+    $prio = @('Feeds', 'Lobsters', 'V2EX', 'Show HN', 'HN', 'HN Broad', 'GitHub Trending', 'Trendshift', 'HF Daily Papers', 'YouTube', 'Reddit', 'skills.sh Trending')
+    foreach ($p in $prio) {
+        if ($srcs -contains $p) { return $p }
+    }
+    if ($srcs.Count -gt 0 -and $srcs[0]) { return [string]$srcs[0] }
+    'other'
+}
+
+function Select-StratifiedPool([object[]] $Unseen, [int] $Cap) {
+    $droppedBarePre = 0
+    $clean = [Collections.Generic.List[object]]::new()
+    foreach ($l in $Unseen) {
+        if (Test-BarePrereleaseLead $l) { $droppedBarePre++; continue }
+        $clean.Add($l)
+    }
+    # Cap skills.sh-only install-chart rows to at most 5 before pooling.
+    $skillsOnly = @($clean | Where-Object { $ss = @($_.Sources); $ss.Count -eq 1 -and $ss[0] -eq 'skills.sh Trending' } |
+        Sort-Object @{ Expression = { $_.Score }; Descending = $true }, @{ Expression = { $_.TimeUtc }; Descending = $true } |
+        Select-Object -First 5)
+    $skillsKeep = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($sk in $skillsOnly) { [void]$skillsKeep.Add([string]$sk.Key) }
+
+    # Cap same-repo GitHub releases entering triage to at most 2 newest non-bare releases per repo.
+    $relByRepo = @{}
+    foreach ($l in $clean) {
+        $k = [string]$l.Key
+        if ($k -match '^gh-rel:([^/@#]+/[^/@#]+)@') {
+            $rf = $Matches[1].ToLowerInvariant()
+            if (!$relByRepo.ContainsKey($rf)) { $relByRepo[$rf] = [Collections.Generic.List[object]]::new() }
+            $relByRepo[$rf].Add($l)
+        }
+    }
+    $relKeep = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($kv in $relByRepo.GetEnumerator()) {
+        $topRels = @($kv.Value | Sort-Object @{ Expression = { $_.TimeUtc }; Descending = $true }, @{ Expression = { $_.Score }; Descending = $true } | Select-Object -First 2)
+        foreach ($tr in $topRels) { [void]$relKeep.Add([string]$tr.Key) }
+    }
+
+    $filtered = [Collections.Generic.List[object]]::new()
+    foreach ($l in $clean) {
+        $srcs = @($l.Sources)
+        if ($srcs.Count -eq 1 -and $srcs[0] -eq 'skills.sh Trending' -and !$skillsKeep.Contains([string]$l.Key)) { continue }
+        if ([string]$l.Key -like 'gh-rel:*' -and !$relKeep.Contains([string]$l.Key)) { continue }
+        $filtered.Add($l)
+    }
+    $poolBeforeCap = $filtered.Count
+    if ($filtered.Count -le $Cap) {
+        return [pscustomobject]@{ Items = @($filtered); DroppedBarePrereleases = $droppedBarePre; PoolBeforeCap = $poolBeforeCap }
+    }
+    # Source-stratified Round-Robin so no single high-volume source or keyword RuleScore cutoff silences V2EX/Feeds/broad leads.
+    $buckets = [ordered]@{}
+    $sourceOrder = @('Feeds', 'Lobsters', 'V2EX', 'Show HN', 'HN', 'HN Broad', 'GitHub Trending', 'Trendshift', 'HF Daily Papers', 'YouTube', 'Reddit', 'skills.sh Trending')
+    foreach ($sn in $sourceOrder) { $buckets[$sn] = [Collections.Generic.List[object]]::new() }
+    foreach ($l in $filtered) {
+        $ps = Get-PrimarySource $l
+        if (!$buckets.Contains($ps)) { $buckets[$ps] = [Collections.Generic.List[object]]::new() }
+        $buckets[$ps].Add($l)
+    }
+    $sortedBuckets = [ordered]@{}
+    foreach ($sn in @($buckets.Keys)) {
+        if ($buckets[$sn].Count -eq 0) { continue }
+        $ranked = @($buckets[$sn] | ForEach-Object {
+            $eng = Get-TitleEngagement ([string]$_.Title)
+            $plats = Get-DistinctPlatforms @($_.Sources)
+            $knownUpd = [bool]($_.PSObject.Properties['KnownRepoUpdate'] -and $_.KnownRepoUpdate)
+            $hiEng = if ($sn -eq 'Feeds') { 1 }
+                elseif ($sn -eq 'Reddit' -and $eng -ge 30) { 1 }
+                elseif (($sn -in 'HN', 'HN Broad', 'Show HN', 'Lobsters') -and $eng -ge 20) { 1 }
+                elseif ($sn -eq 'GitHub Trending' -and $eng -ge 100) { 1 }
+                else { 0 }
+            [pscustomobject]@{ Lead = $_; Cross = [int]($plats.Count -ge 2); KnownUpd = [int]$knownUpd; HiEng = $hiEng; Eng = $eng; Score = [int]$_.Score; Time = [string]$_.TimeUtc }
+        } | Sort-Object `
+            @{ Expression = 'Cross'; Descending = $true }, `
+            @{ Expression = 'KnownUpd'; Descending = $true }, `
+            @{ Expression = 'HiEng'; Descending = $true }, `
+            @{ Expression = 'Eng'; Descending = $true }, `
+            @{ Expression = 'Score'; Descending = $true }, `
+            @{ Expression = 'Time'; Descending = $true })
+        $sortedBuckets[$sn] = [pscustomobject]@{ Items = $ranked; Index = 0 }
+    }
+    $picked = [Collections.Generic.List[object]]::new()
+    while ($picked.Count -lt $Cap) {
+        $progressed = $false
+        foreach ($sn in @($sortedBuckets.Keys)) {
+            if ($picked.Count -ge $Cap) { break }
+            $b = $sortedBuckets[$sn]
+            if ($b.Index -lt $b.Items.Count) {
+                $picked.Add($b.Items[$b.Index].Lead)
+                $b.Index++
+                $progressed = $true
+            }
+        }
+        if (!$progressed) { break }
+    }
+    [pscustomobject]@{ Items = @($picked); DroppedBarePrereleases = $droppedBarePre; PoolBeforeCap = $poolBeforeCap }
+}
+
 function New-RuleRow([string] $Id, $Lead) {
     $srcs = @($Lead.Sources)
     $platforms = Get-DistinctPlatforms $srcs
     $isSnap = (@($srcs | Where-Object { $_ -notin $snapSources }).Count -eq 0)
     $knownUpd = [bool]($Lead.PSObject.Properties['KnownRepoUpdate'] -and $Lead.KnownRepoUpdate)
-    $normScore = [math]::Max(0, [math]::Min(5, [int]([math]::Round(($Lead.Score + 2) * 5.0 / 8.0))))
-    if (($srcs -contains 'Feeds' -or $knownUpd) -and $normScore -lt 3) { $normScore = 3 }
+    $skillsOnly = ($srcs.Count -eq 1 -and $srcs[0] -eq 'skills.sh Trending')
+    $isBarePre = Test-BarePrereleaseLead $Lead
+    $track = if ($isBarePre) { 'noise' } else { Get-RuleTrack $Lead }
+    $eng = Get-TitleEngagement ([string]$Lead.Title)
+    $highEng = (($srcs -contains 'Reddit') -and $eng -ge 100) -or ((@($srcs | Where-Object { $_ -in 'HN', 'HN Broad', 'Show HN', 'Lobsters' }).Count -gt 0) -and $eng -ge 50)
+    $medEng = (($srcs -contains 'Reddit') -and $eng -ge 30) -or ((@($srcs | Where-Object { $_ -in 'HN', 'HN Broad', 'Show HN', 'Lobsters' }).Count -gt 0) -and $eng -ge 20)
+    # Cap fallback rows at score 3 (Tier 2) so unevaluated rule fallbacks never displace LLM-verified Tier 1 (score >= 4) leads.
+    $normScore = if ($isBarePre) { 0 }
+        elseif ($skillsOnly) { 1 }
+        elseif ($Lead.Score -ge 3 -or $srcs -contains 'Feeds' -or $knownUpd -or $highEng) { 3 }
+        elseif ($Lead.Score -ge 0 -or $medEng) { 2 }
+        else { 1 }
     [pscustomobject]@{
         id = $Id
-        track = Get-RuleTrack $Lead
+        track = $track
         score = $normScore
         entities = @()
         why = 'rule-fallback'
         suspicious = ''
+        is_fallback = $true
         cross_source = ($platforms.Count -ge 2)
         known_repo_update = $knownUpd
-        skills_only = ($srcs.Count -eq 1 -and $srcs[0] -eq 'skills.sh Trending')
+        skills_only = $skillsOnly
         is_snap = $isSnap
         lead = $Lead
     }
@@ -111,10 +252,12 @@ function New-RuleRow([string] $Id, $Lead) {
 function Sort-TriageRows([object[]] $Rows) {
     @($Rows | Sort-Object `
         @{ Expression = { $_.score }; Descending = $true }, `
+        @{ Expression = { if ($_.PSObject.Properties['is_fallback'] -and $_.is_fallback) { 0 } else { 1 } }; Descending = $true }, `
         @{ Expression = { if ($_.cross_source) { 1 } else { 0 } }; Descending = $true }, `
         @{ Expression = { if ($_.known_repo_update) { 1 } else { 0 } }; Descending = $true }, `
         @{ Expression = { if ($_.skills_only) { 0 } else { 1 } }; Descending = $true }, `
         @{ Expression = { if ($_.is_snap) { 0 } else { 1 } }; Descending = $true }, `
+        @{ Expression = { if ($_.lead.PSObject.Properties['Score']) { [int]$_.lead.Score } else { 0 } }; Descending = $true }, `
         @{ Expression = { $_.lead.TimeUtc }; Descending = $true })
 }
 
@@ -130,18 +273,26 @@ function Select-ScoreTieredRoundRobin([object[]] $ScoredRows, [int] $Limit) {
     foreach ($k in $order) { $byTrack[$k] = Sort-TriageRows $byTrack[$k] }
     $picked = [Collections.Generic.List[object]]::new()
     $pickedIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    $seenRepos = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $counts = @{ official = 0; experience = 0; tool = 0; research = 0 }
-    # Score-tiered Round-Robin: high-signal (score >= 4) first, then score >= 3, so weak tracks never displace strong items.
+    # Score-tiered Round-Robin with per-repo diversity cap (at most 1 slot per gh:<owner>/<repo> family in Tier 1/2).
     foreach ($minScore in 4, 3) {
         while ($picked.Count -lt $Limit) {
             $added = $false
             foreach ($tr in $order) {
                 if ($picked.Count -ge $Limit) { break }
                 if ($counts[$tr] -ge $caps[$tr]) { continue }
-                $cand = $byTrack[$tr] | Where-Object { !$pickedIds.Contains($_.id) -and $_.score -ge $minScore } | Select-Object -First 1
+                $cand = $byTrack[$tr] | Where-Object {
+                    if ($pickedIds.Contains($_.id) -or $_.score -lt $minScore) { return $false }
+                    $rf = Get-RepoFamilyKey ([string]$_.lead.Key)
+                    if ($rf -and $seenRepos.Contains($rf)) { return $false }
+                    $true
+                } | Select-Object -First 1
                 if ($null -ne $cand) {
                     $picked.Add($cand)
                     [void]$pickedIds.Add($cand.id)
+                    $rf = Get-RepoFamilyKey ([string]$cand.lead.Key)
+                    if ($rf) { [void]$seenRepos.Add($rf) }
                     $counts[$tr]++
                     $added = $true
                 }
@@ -151,10 +302,16 @@ function Select-ScoreTieredRoundRobin([object[]] $ScoredRows, [int] $Limit) {
     }
     if ($picked.Count -lt $Limit) {
         $rem = Sort-TriageRows @($ScoredRows | Where-Object { !$pickedIds.Contains($_.id) -and $_.track -ne 'noise' -and $_.score -ge 2 })
-        foreach ($cand in $rem) {
-            if ($picked.Count -ge $Limit) { break }
-            $picked.Add($cand)
-            [void]$pickedIds.Add($cand.id)
+        foreach ($enforceRepoCap in $true, $false) {
+            foreach ($cand in $rem) {
+                if ($picked.Count -ge $Limit) { break }
+                if ($pickedIds.Contains($cand.id)) { continue }
+                $rf = Get-RepoFamilyKey ([string]$cand.lead.Key)
+                if ($enforceRepoCap -and $rf -and $seenRepos.Contains($rf)) { continue }
+                $picked.Add($cand)
+                [void]$pickedIds.Add($cand.id)
+                if ($rf) { [void]$seenRepos.Add($rf) }
+            }
         }
     }
     @($picked)
@@ -230,21 +387,23 @@ function Invoke-ProcessWithTimeout([string] $FilePath, [string[]] $ArgList, [str
     foreach ($a in $ArgList) { [void]$info.ArgumentList.Add($a) }
     $p = [Diagnostics.Process]::Start($info)
     try {
+        $outTask = $p.StandardOutput.ReadToEndAsync()
+        $errTask = $p.StandardError.ReadToEndAsync()
         if ($null -ne $StdinText) {
             $bytes = [Text.Encoding]::UTF8.GetBytes($StdinText)
             $p.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
             $p.StandardInput.BaseStream.Flush()
         }
         $p.StandardInput.Close()
-        $outTask = $p.StandardOutput.ReadToEndAsync()
-        $errTask = $p.StandardError.ReadToEndAsync()
         if (!$p.WaitForExit($Sec * 1000)) {
             try { $p.Kill($true) } catch { try { $p.Kill() } catch { } }
             return [pscustomobject]@{ ExitCode = -1; Stdout = ''; Stderr = "Timed out after ${Sec}s" }
         }
-        $outTask.Wait(5000) | Out-Null
-        $errTask.Wait(2000) | Out-Null
-        [pscustomobject]@{ ExitCode = $p.ExitCode; Stdout = [string]$outTask.Result; Stderr = [string]$errTask.Result }
+        $outDone = $outTask.Wait(5000)
+        $errDone = $errTask.Wait(2000)
+        $outStr = if ($outDone -and $outTask.IsCompletedSuccessfully) { [string]$outTask.Result } else { '' }
+        $errStr = if ($errDone -and $errTask.IsCompletedSuccessfully) { [string]$errTask.Result } else { '' }
+        [pscustomobject]@{ ExitCode = $p.ExitCode; Stdout = $outStr; Stderr = $errStr }
     } finally { $p.Dispose() }
 }
 
@@ -283,7 +442,11 @@ Input items:
 
 $doc = Read-JsonText ([IO.File]::ReadAllText($mergedPath, [Text.Encoding]::UTF8))
 $mergedUtc = if ($doc.PSObject.Properties['mergedUtc']) { [string]$doc.mergedUtc } else { '' }
-$unseen = @($doc.leads | Where-Object { !$_.Known } | Select-Object -First $MaxItems)
+$allUnseen = @($doc.leads | Where-Object { !$_.Known })
+$poolInfo = Select-StratifiedPool $allUnseen $MaxItems
+$unseen = @($poolInfo.Items)
+$poolBeforeCap = [int]$poolInfo.PoolBeforeCap
+$droppedBarePrereleases = [int]$poolInfo.DroppedBarePrereleases
 
 # Deterministic Fisher-Yates shuffle so source ordering never biases LLM attention.
 $rng = [Random]::new($Seed)
@@ -321,11 +484,16 @@ $mode = 'llm'
 $usedAgent = $Agent
 $rawScored = [Collections.Generic.List[object]]::new()
 $hadChunkFallback = $false
+$chunksTotal = 0
+$chunksBisected = 0
+$chunksFailed = 0
+$callsMade = 0
 
 if ($TriageFixture) {
     $mode = 'fixture'
     $usedAgent = 'fixture'
-    $fx = Unwrap-JsonArray (Read-JsonText ([IO.File]::ReadAllText($TriageFixture, [Text.Encoding]::UTF8)))
+    $fxAbs = (Resolve-Path -LiteralPath $TriageFixture).Path
+    $fx = Unwrap-JsonArray (Read-JsonText ([IO.File]::ReadAllText($fxAbs, [Text.Encoding]::UTF8)))
     foreach ($r in $fx) { $rawScored.Add($r) }
 } elseif ($RuleFallback -or $batch.Count -eq 0 -or $PSVersionTable.PSVersion.Major -lt 7) {
     $mode = if ($batch.Count -eq 0) { 'empty' } else { 'rule-fallback' }
@@ -336,7 +504,7 @@ if ($TriageFixture) {
         try {
             $qArgs = if ($Agent -eq 'auto') { @{ Json = $true } } else { @{ Agent = $Agent; Json = $true } }
             $qRaw = (& (Join-Path $PSScriptRoot 'quota.ps1') @qArgs 2>$null | Out-String)
-            $qRows = Unwrap-JsonArray (ConvertFrom-Json -InputObject $qRaw) | Where-Object { $_.usable -eq $true } | Sort-Object '5h' -Descending
+            $qRows = @(Unwrap-JsonArray (ConvertFrom-Json -InputObject $qRaw) | Where-Object { $_.usable -eq $true } | Sort-Object '5h' -Descending)
             if ($qRows.Count -gt 0) { $pickedAgent = [string]$qRows[0].agent }
         } catch { }
         if (!$pickedAgent) {
@@ -358,11 +526,11 @@ if ($TriageFixture) {
             $emptyDir = Join-Path ([IO.Path]::GetTempPath()) ("aaa-triage-" + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Force -Path $emptyDir | Out-Null
             try {
-                # Build dynamic chunks (for agy, also respect Windows CreateProcess 32,767-char arg limit by capping prompt <= 22 KB).
+                # Build dynamic chunks (smaller batches reduce timeout/truncation; for agy also stay well under Windows arg limit).
                 $chunks = [Collections.Generic.List[object]]::new()
                 $cur = [Collections.Generic.List[object]]::new()
                 $curChars = $triagePreamble.Length
-                $maxPromptChars = if ($usedAgent -eq 'agy') { 22000 } else { 120000 }
+                $maxPromptChars = if ($usedAgent -eq 'agy') { 12000 } else { 80000 }
                 foreach ($item in $batch) {
                     $itemLen = (ConvertTo-Json -InputObject $item -Depth 3 -Compress).Length + 2
                     if ($cur.Count -gt 0 -and ($cur.Count -ge $ChunkSize -or ($curChars + $itemLen) -gt $maxPromptChars)) {
@@ -374,49 +542,87 @@ if ($TriageFixture) {
                     $curChars += $itemLen
                 }
                 if ($cur.Count -gt 0) { $chunks.Add(@($cur)) }
+                $chunksTotal = $chunks.Count
 
-                for ($ci = 0; $ci -lt $chunks.Count; $ci++) {
-                    $chunk = @($chunks[$ci])
+                # Depth-first stack so bisected halves run immediately (proves quickly whether smaller chunks succeed before circuit breaker trips).
+                $stack = [Collections.Generic.Stack[object]]::new()
+                for ($ci = $chunks.Count - 1; $ci -ge 0; $ci--) {
+                    $stack.Push([pscustomobject]@{ Items = @($chunks[$ci]); RetriesLeft = 1 })
+                }
+                $maxCalls = [math]::Max(4, $chunks.Count * 3)
+                $maxElapsedSec = [math]::Max($TimeoutSec * 3, 420)
+                $sw = [Diagnostics.Stopwatch]::StartNew()
+                $consecFails = 0
+                while ($stack.Count -gt 0) {
+                    if ($consecFails -ge 4 -and $rawScored.Count -eq 0) {
+                        Write-Warning "Triage circuit breaker tripped after $consecFails consecutive failures with 0 scored items; remaining chunks will use rule fallback."
+                        $chunksFailed += $stack.Count
+                        $hadChunkFallback = $true
+                        break
+                    }
+                    if ($sw.Elapsed.TotalSeconds -ge $maxElapsedSec) {
+                        Write-Warning "Triage total time budget (${maxElapsedSec}s) reached; remaining $($stack.Count) chunk(s) will use rule fallback."
+                        $chunksFailed += $stack.Count
+                        $hadChunkFallback = $true
+                        break
+                    }
+                    $task = $stack.Pop()
+                    $chunk = @($task.Items)
                     $chunkIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
                     foreach ($c in $chunk) { [void]$chunkIds.Add([string]$c.id) }
                     $prompt = $triagePreamble + (ConvertTo-Json -InputObject $chunk -Depth 4 -Compress)
+                    $callsMade++
+                    $codexOut = Join-Path $emptyDir "codex-out-$callsMade.txt"
+                    $res = switch ($usedAgent) {
+                        'agy'    { Invoke-ProcessWithTimeout $exe @('-p', $prompt, '--model', 'gemini-4-neon-low', '--sandbox', '--output-format', 'json') $null $emptyDir $TimeoutSec }
+                        'claude' { Invoke-ProcessWithTimeout $exe @('-p', '--model', 'claude-opus-5-5', '--effort', 'low', '--tools', '', '--permission-mode', 'dontAsk', '--output-format', 'json') $prompt $emptyDir $TimeoutSec }
+                        'codex'  { Invoke-ProcessWithTimeout $exe @('exec', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="low"', '-s', 'read-only', '--skip-git-repo-check', '--output-last-message', $codexOut, '-C', $emptyDir, '-') $prompt $emptyDir $TimeoutSec }
+                    }
+                    $payloadText = if ($usedAgent -eq 'codex' -and (Test-Path -LiteralPath $codexOut)) {
+                        [IO.File]::ReadAllText($codexOut, [Text.Encoding]::UTF8)
+                    } else { $res.Stdout }
                     $ok = $false
-                    for ($try = 1; $try -le 2; $try++) {
-                        $codexOut = Join-Path $emptyDir "codex-out-$ci-$try.txt"
-                        $res = switch ($usedAgent) {
-                            'agy'    { Invoke-ProcessWithTimeout $exe @('-p', $prompt, '--model', 'gemini-4-neon-low', '--sandbox', '--output-format', 'json') $null $emptyDir $TimeoutSec }
-                            'claude' { Invoke-ProcessWithTimeout $exe @('-p', '--model', 'claude-opus-5-5', '--effort', 'low', '--tools', '', '--permission-mode', 'dontAsk', '--output-format', 'json') $prompt $emptyDir $TimeoutSec }
-                            'codex'  { Invoke-ProcessWithTimeout $exe @('exec', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="low"', '-s', 'read-only', '--skip-git-repo-check', '--output-last-message', $codexOut, '-C', $emptyDir, '-') $prompt $emptyDir $TimeoutSec }
-                        }
-                        $payloadText = if ($usedAgent -eq 'codex' -and (Test-Path -LiteralPath $codexOut)) {
-                            [IO.File]::ReadAllText($codexOut, [Text.Encoding]::UTF8)
-                        } else { $res.Stdout }
-                        if ($res.ExitCode -eq 0 -and $payloadText) {
-                            try {
-                                $parsed = Extract-JsonArray $payloadText
-                                $matched = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-                                $chunkValid = [Collections.Generic.List[object]]::new()
-                                foreach ($r in $parsed) {
-                                    $rid = if ($r.PSObject.Properties['id']) { [string]$r.id } else { '' }
-                                    if ($rid -and $chunkIds.Contains($rid) -and $matched.Add($rid)) { $chunkValid.Add($r) }
-                                }
-                                $cov = if ($chunk.Count -gt 0) { $matched.Count / [double]$chunk.Count } else { 1.0 }
-                                if ($cov -ge 0.70) {
-                                    foreach ($r in $chunkValid) { $rawScored.Add($r) }
-                                    $ok = $true
-                                    break
-                                } else {
-                                    Write-Warning ("Triage chunk {0} attempt {1} low ID coverage ({2}/{3})" -f $ci, $try, $matched.Count, $chunk.Count)
-                                }
-                            } catch { Write-Warning "Triage chunk $ci parse attempt $try failed: $($_.Exception.Message)" }
-                        } else {
-                            Write-Warning "Triage chunk $ci agent attempt $try failed (exit $($res.ExitCode)): $($res.Stderr)"
-                        }
-                        Start-Sleep -Seconds 2
+                    $chunkValid = [Collections.Generic.List[object]]::new()
+                    if ($res.ExitCode -eq 0 -and $payloadText) {
+                        try {
+                            $parsed = Extract-JsonArray $payloadText
+                            $matched = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+                            foreach ($r in $parsed) {
+                                $rid = if ($r.PSObject.Properties['id']) { [string]$r.id } else { '' }
+                                if ($rid -and $chunkIds.Contains($rid) -and $matched.Add($rid)) { $chunkValid.Add($r) }
+                            }
+                            $cov = if ($chunk.Count -gt 0) { $matched.Count / [double]$chunk.Count } else { 1.0 }
+                            if ($cov -ge 0.70) {
+                                foreach ($r in $chunkValid) { $rawScored.Add($r) }
+                                $ok = $true
+                                $consecFails = 0
+                            } else {
+                                Write-Warning ("Triage call {0} ({1} items) low ID coverage ({2}/{3})" -f $callsMade, $chunk.Count, $matched.Count, $chunk.Count)
+                            }
+                        } catch { Write-Warning "Triage call $callsMade ($($chunk.Count) items) parse failed: $($_.Exception.Message)" }
+                    } else {
+                        Write-Warning "Triage call $callsMade ($($chunk.Count) items) agent failed (exit $($res.ExitCode)): $($res.Stderr)"
                     }
                     if (!$ok) {
-                        Write-Warning "Triage chunk $ci failed; missing items will use rule fallback."
-                        $hadChunkFallback = $true
+                        $consecFails++
+                        # Adaptive bisection: split failing chunks > 10 items into halves to recover from timeout/length/poison items.
+                        if ($chunk.Count -gt 10 -and ($callsMade + $stack.Count + 2) -le $maxCalls) {
+                            $mid = [int][math]::Floor($chunk.Count / 2)
+                            $left = @($chunk[0..($mid - 1)])
+                            $right = @($chunk[$mid..($chunk.Count - 1)])
+                            $stack.Push([pscustomobject]@{ Items = $right; RetriesLeft = 1 })
+                            $stack.Push([pscustomobject]@{ Items = $left; RetriesLeft = 1 })
+                            $chunksBisected++
+                        } elseif ($task.RetriesLeft -gt 0 -and ($callsMade + $stack.Count + 1) -le $maxCalls) {
+                            Start-Sleep -Seconds 2
+                            $stack.Push([pscustomobject]@{ Items = $chunk; RetriesLeft = ($task.RetriesLeft - 1) })
+                        } else {
+                            # Keep any valid LLM items parsed on the final attempt instead of discarding them to rule fallback.
+                            foreach ($r in $chunkValid) { $rawScored.Add($r) }
+                            Write-Warning "Triage chunk ($($chunk.Count) items) failed; missing items will use rule fallback."
+                            $chunksFailed++
+                            $hadChunkFallback = $true
+                        }
                     }
                 }
             } finally {
@@ -429,6 +635,7 @@ if ($TriageFixture) {
 $validRows = [Collections.Generic.List[object]]::new()
 $seenIds = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $suspiciousList = [Collections.Generic.List[object]]::new()
+$fallbackCount = 0
 
 if ($mode -in 'llm', 'fixture') {
     foreach ($r in $rawScored) {
@@ -454,6 +661,7 @@ if ($mode -in 'llm', 'fixture') {
             entities = $ents
             why = $why
             suspicious = $susp
+            is_fallback = $false
             cross_source = ($platforms.Count -ge 2)
             known_repo_update = [bool]($l.PSObject.Properties['KnownRepoUpdate'] -and $l.KnownRepoUpdate)
             skills_only = ($srcs.Count -eq 1 -and $srcs[0] -eq 'skills.sh Trending')
@@ -466,6 +674,7 @@ if ($mode -in 'llm', 'fixture') {
     foreach ($item in $batch) {
         if (!$seenIds.Contains($item.id)) {
             $validRows.Add((New-RuleRow $item.id $idMap[$item.id]))
+            $fallbackCount++
             $hadChunkFallback = $true
         }
     }
@@ -478,6 +687,7 @@ if ($mode -in 'llm', 'fixture') {
 } elseif ($mode -eq 'rule-fallback') {
     foreach ($item in $batch) {
         $validRows.Add((New-RuleRow $item.id $idMap[$item.id]))
+        $fallbackCount++
     }
 }
 
@@ -506,14 +716,22 @@ $out = [ordered]@{
     mergedUtc = $mergedUtc
     mode = $mode
     agent = $usedAgent
+    poolBeforeCap = $poolBeforeCap
+    droppedBarePrereleases = $droppedBarePrereleases
     inputCount = $batch.Count
     validCount = $seenIds.Count
+    fallbackCount = $fallbackCount
+    chunksTotal = $chunksTotal
+    callsMade = $callsMade
+    chunksBisected = $chunksBisected
+    chunksFailed = $chunksFailed
     top = @($picked | ForEach-Object {
         $sn = if ($_.lead.PSObject.Properties['Snippet'] -and $_.lead.Snippet) { [string]$_.lead.Snippet } else { '' }
         [ordered]@{
             Id = $_.id
             Track = $_.track
             TriageScore = $_.score
+            IsFallback = [bool]($_.PSObject.Properties['is_fallback'] -and $_.is_fallback)
             Why = $_.why
             Entities = @($_.entities)
             Key = $_.lead.Key
