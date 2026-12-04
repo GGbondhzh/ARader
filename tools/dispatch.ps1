@@ -24,10 +24,12 @@ param(
     [string] $Log,
     [switch] $NoQuotaGuard,
     # -Web: codex gets live web search plus network inside its workspace-write sandbox (reading pages, GitHub API).
-    # agy and claude already reach the web with their own fetch tools; the switch is a no-op for them.
+    # agy already reaches the web with its own fetch tools. For claude the switch adds WebFetch,WebSearch to -ClaudeTools.
     [switch] $Web,
-    # -Unattended (tools/heartbeat.ps1, nobody at the keyboard): claude runs with --permission-mode dontAsk and
-    # --tools -ClaudeTools, so it has no other tool and nothing waits on a prompt nobody answers. This only narrows what the
+    # claude always runs with --tools -ClaudeTools --strict-mcp-config: on 2026-12-04 this cut input from ~35K to
+    # ~6.6K tokens a turn and cost 2.4-4x, same answers (experiments/claude-tools-flag/RESULT.md).
+    # -Unattended (tools/heartbeat.ps1, nobody at the keyboard): claude also runs with --permission-mode dontAsk,
+    # so nothing waits on a prompt nobody answers. This only narrows what the
     # child may do; it never changes the agent's own settings. codex already runs non-interactively in its write sandbox
     # and agy in --sandbox, so the switch does not change them.
     [switch] $Unattended
@@ -97,12 +99,15 @@ function Invoke-Agent([string] $level, [string] $text) {
                 $text | & $exe @pre exec -m gpt-6.2-sol -c "model_reasoning_effort=`"$level`"" @net -s workspace-write --skip-git-repo-check -C $Dir - 2>&1 | Out-String
             }
             'claude' {
-                # --allowedTools only pre-approves; other tools stay visible. Unattended also passes --tools, so the
-                # session has nothing else: on 2026-11-29 a dontAsk run without it still ran a read-only `git status`.
-                $extra = if ($Unattended) { @('--permission-mode', 'dontAsk', '--tools', $ClaudeTools) } else { @('--permission-mode', 'acceptEdits') }
+                # --allowedTools only pre-approves; other tools stay visible and cost ~28K input tokens a turn. --tools
+                # leaves the session nothing else: on 2026-11-29 a dontAsk run without it still ran a read-only `git status`.
+                # --strict-mcp-config keeps MCP tool definitions out even though ToolSearch is not in the list.
+                $toolList = if ($Web) { "$ClaudeTools,WebFetch,WebSearch" } else { $ClaudeTools }
+                $mode = if ($Unattended) { 'dontAsk' } else { 'acceptEdits' }
+                $extra = @('--permission-mode', $mode, '--tools', $toolList, '--strict-mcp-config')
                 $claudeExe = Get-AaaAgentExe claude
                 if (!$claudeExe) { throw 'claude CLI not found' }
-                $text | & $claudeExe -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $ClaudeTools 2>&1 | Out-String
+                $text | & $claudeExe -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $toolList 2>&1 | Out-String
             }
             'agy' {
                 & $agyExe -p $text --model "gemini-4-neon-$level" --sandbox --output-format json 2>&1 | Out-String
