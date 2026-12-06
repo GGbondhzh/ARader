@@ -10,10 +10,22 @@ function Reset-Copy {
     foreach ($d in 'tools', 'runs', 'reports') { Copy-Item (Join-Path $repo $d) $root -Recurse }
     # Docs link into experiments/ and .agents/: copy their tracked Markdown too (whole folders hold GBs of venvs).
     # Without this the 'current docs are clean' check failed on every run since docs first linked experiments/.
-    foreach ($f in @(git -C $repo ls-files -- 'experiments/*.md' '.agents/*.md')) {
+    foreach ($f in @(git -C $repo ls-files -- 'experiments/*.md' '.agents/*.md' 'docs/*.md' '.claude/skills/*.md')) {
         $dest = Join-Path $root $f
         $null = New-Item -ItemType Directory -Force (Split-Path $dest)
         Copy-Item -LiteralPath (Join-Path $repo $f) $dest
+    }
+    # Also copy untracked docs/ and .claude/skills/ markdown during pre-commit runs
+    foreach ($sub in 'docs', '.claude/skills') {
+        $srcSub = Join-Path $repo $sub
+        if (Test-Path -LiteralPath $srcSub) {
+            foreach ($f in Get-ChildItem -LiteralPath $srcSub -Filter '*.md' -Recurse -File) {
+                $rel = $f.FullName.Substring($repo.TrimEnd('\', '/').Length).TrimStart('\', '/')
+                $dest = Join-Path $root $rel
+                $null = New-Item -ItemType Directory -Force (Split-Path $dest)
+                Copy-Item -LiteralPath $f.FullName $dest
+            }
+        }
     }
 }
 function Run { $out = & (Join-Path $PSScriptRoot 'check-docs.ps1') -Root $root; $out -join "`n" }
@@ -31,5 +43,8 @@ try {
         Reset-Copy; Edit DEPENDENCIES.md 'pwsh.exe' 'gone-pwsh.exe'; Check 'missing program found' ((Run) -match 'program not found')
     }
     Reset-Copy; Add-Content -LiteralPath "$root/USER.md" -Value ('x' * 1600) -Encoding UTF8; Check 'oversized USER.md found' ((Run) -match 'USER.md has \d+ characters')
+    Reset-Copy; [IO.File]::WriteAllText("$root/tools/bad-ascii.ps1", "# test`nWrite-Output 'hi' # $([char]0x4E2D)", [Text.Encoding]::UTF8); Check 'non-ASCII in 5.1 script found' ((Run) -match 'tools/bad-ascii.ps1 contains non-ASCII')
+    Reset-Copy; [IO.File]::WriteAllText("$root/tools/bad-quote.ps1", "#Requires -Version 7`nWrite-Output $([char]0x201C)hi$([char]0x201D)", [Text.Encoding]::UTF8); Check 'curly quote in ps1 found' ((Run) -match 'tools/bad-quote.ps1 contains curly quote')
+    Reset-Copy; Edit docs/skills-lifecycle.md '../CATALOG.md' '../MISSING.md'; Check 'broken link in docs/ found' ((Run) -match 'docs/skills-lifecycle.md:\d+ missing link target')
 } finally { if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force } }
 if ($script:fail) { throw "$script:fail failed" }
