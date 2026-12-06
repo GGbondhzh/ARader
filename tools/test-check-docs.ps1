@@ -45,6 +45,7 @@ try {
     Reset-Copy; Add-Content -LiteralPath "$root/USER.md" -Value ('x' * 1600) -Encoding UTF8; Check 'oversized USER.md found' ((Run) -match 'USER.md has \d+ characters')
     Reset-Copy; [IO.File]::WriteAllText("$root/tools/bad-ascii.ps1", "# test`nWrite-Output 'hi' # $([char]0x4E2D)", [Text.Encoding]::UTF8); Check 'non-ASCII in 5.1 script found' ((Run) -match 'tools/bad-ascii.ps1 contains non-ASCII')
     Reset-Copy; [IO.File]::WriteAllText("$root/tools/bad-quote.ps1", "#Requires -Version 7`nWrite-Output $([char]0x201C)hi$([char]0x201D)", [Text.Encoding]::UTF8); Check 'curly quote in ps1 found' ((Run) -match 'tools/bad-quote.ps1 contains curly quote')
+    Reset-Copy; Edit AGENTS.md '@USER.md' '@/Users/someone/AAA/USER.md'; Check 'absolute @import found' ((Run) -match 'AGENTS.md:\d+ absolute @import')
     Reset-Copy; Edit docs/skills-lifecycle.md '../CATALOG.md' '../MISSING.md'; Check 'broken link in docs/ found' ((Run) -match 'docs/skills-lifecycle.md:\d+ missing link target')
 } finally { if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force } }
 if ($script:fail) { throw "$script:fail failed" }

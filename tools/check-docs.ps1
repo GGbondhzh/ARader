@@ -64,6 +64,17 @@ if (Test-Path -LiteralPath $skillsDir) {
         }
     }
 }
+# 3. Start-up files are shared by both machines through a public repo: an @import must be relative. 2026-12-06 an
+#    edit turned '@USER.md' into '@/Users/<name>/AAA/USER.md', which breaks on Windows and leaks the local user name.
+foreach ($sf in 'AGENTS.md', 'USER.md') {
+    $file = Join-Path $Root $sf
+    if (!(Test-Path -LiteralPath $file)) { continue }
+    $n = 0
+    foreach ($line in [IO.File]::ReadAllLines($file)) {
+        $n++
+        if ($line -match '(^|\s)@(/|~|[A-Za-z]:[\\/])') { $problems += "${sf}:$n absolute @import: use a path relative to the repo" }
+    }
+}
 $deps = Join-Path $Root 'DEPENDENCIES.md'
 # DEPENDENCIES.md lists Windows program paths (%LOCALAPPDATA%\...\x.exe); check them only on Windows (2026-12-01).
 if ((Test-Path -LiteralPath $deps) -and ($PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows)) {

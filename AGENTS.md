@@ -1,6 +1,6 @@
 # 接手这个项目
 
-聊天回复一律用中文（2026-12-04）。开工先读 @/Users/hzh/AAA/USER.md 。
+聊天回复一律用中文（2026-12-04）。开工先读 @USER.md 。
 
 首要原则是自行迭代：依据实验修改或替换项目结构、工具、技能、提示词和本文件，并保留发现、实验依据、恢复路径和下一入口，使无历史会话也能接手。
 
@@ -29,5 +29,5 @@
 2. **查库存**：用 `./tools/inventory.ps1 -Query 关键词,英文同义词` 检索本地技能与脚本，对照当前会话可用能力。
 3. **发现与迭代**：跑 `./tools/discover.ps1` + `./tools/merge-leads.ps1`（取材优先 `merged.json` 前 12 条，勿自行按 Score 重排；渠道见 [SOURCES.md](SOURCES.md)），用 `./tools/knowledge.ps1 -Find` 查重并 `-Add` 记账，按 [METHOD.md](METHOD.md) 做原件实操、对照评测与去向决策。
 4. **写日报**：按 [日报规范](docs/daily-report.md) 写 `reports/YYYY-MM-DD.html` 并运行 `./tools/publish-report.ps1 -Date YYYY-MM-DD`。
-5. **技能与依赖**：安装、恢复、验收或退役技能前必读 [技能生命周期](docs/skills-lifecycle.md)（核心底线：装前读源码，按字节恢复并核对哈希，依赖装公共位置、禁依赖私有缓存，密钥不入库）。
+5. **技能与依赖**：安装、恢复、验收或退役技能前必读 [技能生命周期](docs/skills-lifecycle.md)。
 6. **脚本与提交门禁**：`tools/` 下脚本（首行 `#Requires -Version 7` 除外）只写 ASCII；PowerShell 字符串中避开中文弯引号（`“”‘’`）以免截断命令。提交前必跑 `./tools/check-docs.ps1`（含断链、参数、ASCII/弯引号、文档预算检查），只提交本轮相关文件，并更新队列首项与断点。
