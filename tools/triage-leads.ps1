@@ -80,7 +80,10 @@ function Get-RuleTrack($Lead) {
     $srcs = @($Lead.Sources)
     if ($srcs.Count -eq 1 -and $srcs[0] -eq 'HF Daily Papers') { return 'research' }
     if ($Lead.PSObject.Properties['KnownRepoUpdate'] -and $Lead.KnownRepoUpdate) { return 'official' }
-    if ($srcs -contains 'Feeds') { return 'official' }
+    if ($srcs -contains 'Feeds') {
+        $ftitle = if ($Lead.PSObject.Properties['Title'] -and $Lead.Title) { [string]$Lead.Title } else { '' }
+        if ($ftitle -notmatch '^\[AIHOT\]') { return 'official' }
+    }
     $hasDisc = @($srcs | Where-Object { $_ -in 'Reddit', 'V2EX', 'YouTube', 'Lobsters', 'HN Broad' }).Count -gt 0
     $hasChart = @($srcs | Where-Object { $_ -in 'GitHub Trending', 'Trendshift', 'Show HN' }).Count -gt 0
     if ($hasDisc -and !$hasChart) { return 'experience' }

@@ -90,6 +90,7 @@ switch ($PSCmdlet.ParameterSetName) {
         if ($Add.status -notin $statuses) { throw "status must be one of: $($statuses -join ', ')" }
         if (!$Add.note) { throw 'note required: what was learned, or why it was not.' }
         if ($Add.status -in 'parked', 'blocked' -and !$Add.reopen -and !$Add.due) { throw "$($Add.status) needs reopen (condition) or due (date)." }
+        if ($Add.status -eq 'blocked' -and !$Add.method) { throw 'blocked needs method (what approach failed).' }
         if ($Add.due) { $null = [datetime]::ParseExact($Add.due, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture) }
         $key = Get-LeadKey $Add.url
         $source = $Add.source

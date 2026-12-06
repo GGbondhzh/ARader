@@ -39,6 +39,7 @@ try {
     Check 'one useful of three outranks zero of two' ((& $slot 'Third') -gt (& $slot 'Zero'))
     Check 'idle sources return through the explore share' ((& $k -Root $root -Today (Get-Date).AddDays(30) -Plan 20)[-1].Source -match 'idle')
     foreach ($i in 1..2) { $null = Add @{ url = 'https://b.example'; source = 'B'; status = 'blocked'; method = 'webfetch'; reopen = 'other client'; note = '403' } }
+    Check 'blocked without method is rejected' (Throws { Add @{ url = 'https://b2.example'; source = 'B'; status = 'blocked'; reopen = 'later'; note = '403' } })
     Check 'second identical failure asks for another method' ((Brief) -match 'blocked twice\): 1')
     $plan = @(& $k -Root $root -Plan 200)
     Check 'never-readable source gets no regular slots' (!($plan | Where-Object Source -eq 'B') -and $plan[-1].Source -match 'another way into: B')
