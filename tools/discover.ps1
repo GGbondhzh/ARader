@@ -41,7 +41,7 @@ param(
     [switch] $Trendshift,
     # Open-ended wide-recall switches (2026-12-04 open-discovery experiment; no hardcoded product keywords).
     [switch] $HNBroad,
-    [int] $HNBroadMinPoints = 5,
+    [int] $HNBroadMinPoints = 10,
     [switch] $Lobsters,
     [switch] $Feeds,
     [string] $FeedsFile = (Join-Path $PSScriptRoot 'feeds.json'),
