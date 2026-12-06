@@ -9,5 +9,6 @@
   { "name": "Armin Ronacher", "kind": "eng_blog", "url": "https://lucumr.pocoo.org/feed.atom" },
   { "name": "Mitchell Hashimoto", "kind": "eng_blog", "url": "https://mitchellh.com/feed.xml" },
   { "name": "Anthropic Engineering (Mirror)", "kind": "official_blog", "url": "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_engineering.xml" },
-  { "name": "Anthropic News (Mirror)", "kind": "official_blog", "url": "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml" }
+  { "name": "Anthropic News (Mirror)", "kind": "official_blog", "url": "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml" },
+  { "name": "AIHOT", "kind": "aggregator", "url": "https://aihot.news/feed.xml", "linkFrom": "description" }
 ]

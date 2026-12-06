@@ -656,6 +656,29 @@ Check 'discover supports HNBroad, Lobsters, and Feeds (Atom + RSS CDATA + EST tz
         $true
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
+Check 'Feeds linkFrom=description takes the first off-site link in the RSS description, else keeps the item link' {
+    # Aggregator feeds (AIHOT, 2026-12-06) link items to their own pages; the original post is inside the description.
+    $rssXml = '<?xml version="1.0" encoding="utf-8"?><rss version="2.0"><channel>' +
+        '<item><title>Agg one</title><link>https://feeds.example/items/1</link><pubDate>Thu, 01 Jan 2026 19:00:00 EST</pubDate><description><![CDATA[<p>Summary</p><p><a href="https://x.com/someone/status/123">Original</a></p><p>via <a href="https://feeds.example/items/1">here</a></p>]]></description></item>' +
+        '<item><title>Agg two</title><link>https://feeds.example/items/2</link><pubDate>Thu, 01 Jan 2026 19:00:00 EST</pubDate><description><![CDATA[<p>No outside link <a href="https://feeds.example/items/2">here</a></p>]]></description></item>' +
+        '</channel></rss>'
+    $feedXmlMap = @{ '/agg.xml' = $rssXml }
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-agg-" + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory $dir | Out-Null
+    try {
+        $ff = Join-Path $dir 'feeds.json'
+        $cfg = @(@{ name = 'Agg'; kind = 'aggregator'; url = 'https://feeds.example/agg.xml'; linkFrom = 'description' })
+        [IO.File]::WriteAllText($ff, (ConvertTo-Json -InputObject $cfg -Depth 3), [Text.UTF8Encoding]::new($false))
+        $rows = @(& $Collector -Since $since -Until $until -Sources 'Feeds' -FeedsFile $ff -OutDir $dir -WarningAction SilentlyContinue)
+        $one = $rows | Where-Object Title -eq '[Agg] Agg one'
+        $two = $rows | Where-Object Title -eq '[Agg] Agg two'
+        if ($rows.Count -ne 2 -or $one.Url -ne 'https://x.com/someone/status/123' -or $one.Project -ne 'https://x.com/someone/status/123' -or
+            $two.Url -ne 'https://feeds.example/items/2') {
+            throw "Unexpected aggregator rows: $($rows | ConvertTo-Json -Compress)"
+        }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
 Check 'triage-leads validates IDs, normalizes platforms, fills missing IDs via rule fallback, logs suspicious, and handles empty pools' {
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("triage-test-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory $dir | Out-Null

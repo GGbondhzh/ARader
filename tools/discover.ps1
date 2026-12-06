@@ -412,6 +412,15 @@ foreach ($source in $selectedSources) {
                             if ($null -eq $time) { continue }
                             $descNode = $item.SelectSingleNode('description')
                             $snip = if ($descNode) { Clean-Snippet $descNode.InnerText 350 } else { '' }
+                            # linkFrom=description: aggregator feeds (AIHOT) link to their own page; use the first
+                            # off-site link in the description so the lead dedupes against the original post or repo.
+                            if ($f.linkFrom -eq 'description' -and $descNode) {
+                                $feedHost = ([uri] $f.url).Host
+                                foreach ($m in [regex]::Matches($descNode.InnerText, 'href="(https?://[^"]+)"')) {
+                                    $cand = $m.Groups[1].Value
+                                    try { if (([uri] $cand).Host -ne $feedHost) { $linkText = $cand; break } } catch { }
+                                }
+                            }
                             New-Lead $source $time "[$($f.name)] $titleText" $linkText $linkText $snip
                         }
                     }
