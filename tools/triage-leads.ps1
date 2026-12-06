@@ -572,7 +572,19 @@ if ($TriageFixture) {
                     $callSw = [Diagnostics.Stopwatch]::StartNew()
                     $res = switch ($usedAgent) {
                         'agy'    { Invoke-ProcessWithTimeout $exe @('-p', $prompt, '--model', 'gemini-4-neon-low', '--sandbox', '--output-format', 'json') $null $emptyDir $TimeoutSec }
-                        'claude' { Invoke-ProcessWithTimeout $exe @('-p', '--model', 'claude-opus-5-5', '--effort', 'low', '--tools', '', '--permission-mode', 'dontAsk', '--output-format', 'json') $prompt $emptyDir $TimeoutSec }
+                        'claude' {
+                            # Clear API key env vars before launching claude -p so Pro subscription is used (matches dispatch.ps1).
+                            $savedEnv = @{}
+                            foreach ($ek in 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN') {
+                                $savedEnv[$ek] = [Environment]::GetEnvironmentVariable($ek)
+                                [Environment]::SetEnvironmentVariable($ek, $null)
+                            }
+                            try {
+                                Invoke-ProcessWithTimeout $exe @('-p', '--model', 'claude-opus-5-5', '--effort', 'low', '--tools', '', '--permission-mode', 'dontAsk', '--output-format', 'json') $prompt $emptyDir $TimeoutSec
+                            } finally {
+                                foreach ($ek in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($ek, $savedEnv[$ek]) }
+                            }
+                        }
                         'codex'  { Invoke-ProcessWithTimeout $exe @('exec', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="low"', '-s', 'read-only', '--skip-git-repo-check', '--output-last-message', $codexOut, '-C', $emptyDir, '-') $prompt $emptyDir $TimeoutSec }
                     }
                     $callSec = [math]::Round($callSw.Elapsed.TotalSeconds, 1)
