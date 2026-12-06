@@ -17,6 +17,9 @@ function Get-AaaPlatform {
 function Get-AaaAgentExe([string] $Name) {
     $os = Get-AaaPlatform
     $candidates = @()
+    # AAA_CLAUDE_EXE / AAA_CODEX_EXE / AAA_AGY_EXE point at an exact file (tests use it for fakes that must win over ~/.local/bin).
+    $override = [Environment]::GetEnvironmentVariable("AAA_$($Name.ToUpperInvariant())_EXE")
+    if ($override) { $candidates += $override }
     switch ($Name) {
         'claude' {
             # The native installer puts claude in ~/.local/bin, which is often not on PATH.

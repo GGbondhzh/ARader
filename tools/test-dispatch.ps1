@@ -249,7 +249,39 @@ try {
     $global:LASTEXITCODE = 0; $null = & $shell @c7Args 2>&1; $c7 = $LASTEXITCODE
     $r7 = (Get-Content -Raw $l7) | ConvertFrom-Json
     Check 'dispatch.ps1 stops Claude with exit 2 when quota is below floor' ($c7 -eq 2 -and $r7.status -eq 'quota-stop')
+
+    # claude -p always uses ANTHROPIC_API_KEY when present, and ANTHROPIC_AUTH_TOKEN ranks above it
+    # (code.claude.com/docs/en/authentication, read 2026-12-06): dispatch must start claude without both.
+    if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+        $fakeClaude = Join-Path $bin 'claude.cmd'
+        Set-Content $fakeClaude -Encoding ascii -Value @'
+@echo off
+set K=unset
+set T=unset
+if defined ANTHROPIC_API_KEY set K=set
+if defined ANTHROPIC_AUTH_TOKEN set T=set
+echo {"is_error":false,"result":"key=%K% token=%T%"}
+exit /b 0
+'@
+    } else {
+        $fakeClaude = Join-Path $bin 'claude'
+        [IO.File]::WriteAllText($fakeClaude, "#!/bin/sh`necho `"{\`"is_error\`":false,\`"result\`":\`"key=`${ANTHROPIC_API_KEY:+set}`${ANTHROPIC_API_KEY:-unset} token=`${ANTHROPIC_AUTH_TOKEN:+set}`${ANTHROPIC_AUTH_TOKEN:-unset}\`"}`"`n")
+        & chmod +x $fakeClaude
+    }
+    $env:AAA_CLAUDE_EXE = $fakeClaude
+    $env:ANTHROPIC_API_KEY = 'fake-test-key'
+    $env:ANTHROPIC_AUTH_TOKEN = 'fake-test-token'
+    $kDir = Join-Path $lab 'claude-env'
+    New-Item -ItemType Directory $kDir | Out-Null
+    $kArgs = @($extra) + @('-File', $dispatch, '-Agent', 'claude', '-Kind', 'judge', '-Prompt', 'hi', '-Dir', $kDir, '-NoQuotaGuard')
+    $global:LASTEXITCODE = 0; $null = & $shell @kArgs 2>&1; $kc = $LASTEXITCODE
+    $kLog = (Get-ChildItem $kDir -Filter 'agent-claude-*.log' | Select-Object -First 1)
+    $kText = if ($kLog) { Get-Content -Raw $kLog.FullName } else { '' }
+    Check 'dispatch starts claude without ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN and leaves the caller env alone' ($kc -eq 0 -and $kText -match 'key=unset token=unset' -and $env:ANTHROPIC_API_KEY -eq 'fake-test-key')
 } finally {
+    $env:AAA_CLAUDE_EXE = ''
+    $env:ANTHROPIC_API_KEY = $null
+    $env:ANTHROPIC_AUTH_TOKEN = $null
     $env:PATH = $oldPath
     $env:FAKE_AGY_MODE = ''
     $env:FAKE_AGY_TAMPER = ''

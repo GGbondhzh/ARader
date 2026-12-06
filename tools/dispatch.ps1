@@ -115,7 +115,19 @@ function Invoke-Agent([string] $level, [string] $text) {
                 $extra = @('--permission-mode', $mode, '--tools', $toolList, '--strict-mcp-config')
                 $claudeExe = Get-AaaAgentExe claude
                 if (!$claudeExe) { throw 'claude CLI not found' }
-                $text | & $claudeExe -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $toolList 2>&1 | Out-String
+                # claude -p always uses ANTHROPIC_API_KEY when present, and ANTHROPIC_AUTH_TOKEN ranks above it
+                # (code.claude.com/docs/en/authentication, 2026-12-06): start the child without both so it bills the
+                # subscription login that quota.ps1 measured. The caller's environment is restored afterwards.
+                $savedEnv = @{}
+                foreach ($n in 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN') {
+                    $savedEnv[$n] = [Environment]::GetEnvironmentVariable($n)
+                    [Environment]::SetEnvironmentVariable($n, $null)
+                }
+                try {
+                    $text | & $claudeExe -p --model claude-opus-5-5 --effort $level --output-format json @extra --allowedTools $toolList 2>&1 | Out-String
+                } finally {
+                    foreach ($n in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($n, $savedEnv[$n]) }
+                }
             }
             'agy' {
                 # agy's eligibility check can fail with a network EOF before any model call (0 tokens; twice on
