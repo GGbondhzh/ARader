@@ -1,5 +1,6 @@
-# Links rebuilt by tools/start.ps1
-.claude/skills/
+# Links rebuilt by tools/start.ps1 (keep Claude-only tracked skills)
+.claude/skills/*
+!.claude/skills/aaa-brief/
 
 # Restored by uv sync in tools/video; model cache
 tools/video/.venv/
