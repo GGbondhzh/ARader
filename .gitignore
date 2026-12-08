@@ -97,3 +97,5 @@ experiments/**/*-dispatch.out
 
 # GPU node config for tools/gpu.ps1: host names and accounts stay local (2026-12-08)
 tools/gpu.local.json
+# Local Claude Code settings (per machine, never committed)
+.claude/settings.local.json

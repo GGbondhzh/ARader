@@ -85,7 +85,7 @@ switch ($Action) {
         if (Test-Comfy) { Write-Output "ComfyUI already up at $server"; break }
         Assert-Free (Get-WinStatus)
         # Win32_Process.Create detaches the server from the SSH session (OpenSSH kills its job object on exit).
-        $serve = Join-Path $cfg.repo 'tools\image\serve.ps1'
+        $serve = $cfg.repo.TrimEnd('\') + '\tools\image\serve.ps1'   # Windows path built on the Mac: no Join-Path
         $cmd = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$serve`" -Listen $($cfg.listen) -Port $port"
         $remote = "`$r = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine='$($cmd -replace "'", "''")'}; `$r.ReturnValue"
         $rc = Invoke-Win $remote
