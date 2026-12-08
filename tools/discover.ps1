@@ -132,7 +132,7 @@ function ConvertFrom-TrendshiftHtml([string] $Html) {
         # Other ld+json blocks on the page may be empty, broken or arrays; skip them instead of failing the source.
         $raw = $scriptTag.Groups[1].Value
         if ([string]::IsNullOrWhiteSpace($raw)) { continue }
-        try { $nodes = @(ConvertFrom-Json -InputObject $raw) } catch { continue }
+        try { $nodes = @(ConvertFrom-Json -InputObject $raw | ForEach-Object { $_ }) } catch { continue }
         foreach ($list in $nodes) {
         if ($list.'@type' -ne 'ItemList' -or $list.url -notin 'https://trendshift.io', 'https://trendshift.io/') { continue }
         foreach ($entry in $list.itemListElement) {
@@ -359,7 +359,8 @@ foreach ($source in $selectedSources) {
             }
             'Feeds' {
                 if (!(Test-Path -LiteralPath $FeedsFile)) { throw "FeedsFile not found: $FeedsFile" }
-                $feedList = @(ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($FeedsFile, [Text.Encoding]::UTF8)))
+                # ForEach-Object unrolls: on 5.1 ConvertFrom-Json emits the whole array as one object (2026-12-08).
+                $feedList = @(ConvertFrom-Json -InputObject ([IO.File]::ReadAllText($FeedsFile, [Text.Encoding]::UTF8)) | ForEach-Object { $_ })
                 $xmlSettings = New-Object Xml.XmlReaderSettings
                 $xmlSettings.DtdProcessing = [Xml.DtdProcessing]::Prohibit
                 $xmlSettings.XmlResolver = $null

@@ -7,7 +7,16 @@ function Reset-Copy {
     if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force }
     $null = New-Item -ItemType Directory $root
     Copy-Item (Join-Path $repo '*.md'), (Join-Path $repo '*.jsonl') $root
-    foreach ($d in 'tools', 'runs', 'reports') { Copy-Item (Join-Path $repo $d) $root -Recurse }
+    foreach ($d in 'runs', 'reports') { Copy-Item (Join-Path $repo $d) $root -Recurse }
+    # tools/: only files Git knows (tracked + untracked-not-ignored). A recursive copy pulled ignored model caches
+    # (tools/image 139 GB on the Windows box) into %TEMP% on every Reset-Copy (2026-12-08).
+    foreach ($f in @(git -C $repo ls-files --cached --others --exclude-standard -- 'tools')) {
+        $src = Join-Path $repo $f
+        if (!(Test-Path -LiteralPath $src -PathType Leaf)) { continue }
+        $dest = Join-Path $root $f
+        $null = New-Item -ItemType Directory -Force (Split-Path $dest)
+        Copy-Item -LiteralPath $src $dest
+    }
     # Docs link into experiments/ and .agents/: copy their tracked Markdown too (whole folders hold GBs of venvs).
     # Without this the 'current docs are clean' check failed on every run since docs first linked experiments/.
     foreach ($f in @(git -C $repo ls-files -- 'experiments/*.md' '.agents/*.md' 'docs/*.md' '.claude/skills/*.md')) {

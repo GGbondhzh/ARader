@@ -129,7 +129,11 @@ if (!$Agent -or $Agent -eq 'agy') {
                     if ($try -gt 1) { Start-Sleep -Seconds 2 }
                     $global:LASTEXITCODE = 0
                     $t = (& $agyExe -p '/usage' --output-format json 2>$null | Out-String)
-                    if ($LASTEXITCODE -eq 0 -and $t.Trim()) { $txt = $t; break }
+                    # Exit 0 is not enough: a .cmd shim can report 0 while printing {"status":"ERROR"} (2026-12-08, Windows).
+                    if ($LASTEXITCODE -eq 0 -and $t.Trim()) {
+                        $jt = ConvertFrom-LastJson $t
+                        if ($jt -and !($jt.PSObject.Properties['status'] -and $jt.status -is [string] -and $jt.status -ne 'SUCCESS')) { $txt = $t; break }
+                    }
                 }
                 $txt
             } finally { $ErrorActionPreference = $prevEap }
