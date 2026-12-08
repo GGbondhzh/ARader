@@ -24,6 +24,7 @@
 - **记得用户**：长期偏好记原话入 USER.md（带日期，上限 1500 字符）；用户评价日报条目时 `./tools/feedback.ps1 -Url <链接> -Verdict useful|unwanted`。
 - **按时做事**：`./tools/heartbeat.ps1` 由计划任务每 30 分钟运行；无人值守遵守 [unattended.md](tools/prompts/unattended.md)，完成或卡住时经 `./tools/notify.ps1` 通知（23:00–07:00 免打扰）。
 - **两台机器同步**（2026-12-01）：Windows 与 macOS 经**公开**仓库 `origin`（github.com/zihaohe1206-cloud/AAA）同步。开工 `git pull`，收尾提交后 `git push`；**严禁提交密钥、登录状态或用户未同意公开的私人内容**。平台差异集中在 `tools/platform.ps1`，能力矩阵见 CATALOG。
+- **Mac 主机、Windows 当 GPU 节点**（2026-12-08 用户决定）：日常工作只在 Mac 做；Windows 只跑模型服务，Mac 经 Tailscale 用 `./tools/gpu.ps1`（status/gen/start/stop）调用。新能力只在 Mac 上做，不再要求移植到 Windows。服务只监听 Tailscale 地址，防火墙只放行 100.64.0.0/10。[记录](experiments/gpu-node/RESULT.md)
 
 ## 门禁
 

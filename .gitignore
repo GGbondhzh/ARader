@@ -94,3 +94,6 @@ tools/xhs/data/
 experiments/**/agent-*.log
 experiments/**/dispatch.log
 experiments/**/*-dispatch.out
+
+# GPU node config for tools/gpu.ps1: host names and accounts stay local (2026-12-08)
+tools/gpu.local.json
