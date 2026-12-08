@@ -9,16 +9,24 @@
 #   pwsh -NoProfile -File tools/gpu.ps1 gen jobs.json     # run local-image-gen jobs remotely, images land in tools/image/out/comfy/
 #   pwsh -NoProfile -File tools/gpu.ps1 start             # start ComfyUI on the Windows Tailscale address (detached)
 #   pwsh -NoProfile -File tools/gpu.ps1 stop              # stop that ComfyUI, freeing the GPU
-#   add -Force to gen/start to ignore "user is at the keyboard".
+#   pwsh -NoProfile -File tools/gpu.ps1 llm-status        # Strata (Qwen3.8-Flash-Next) serving? address
+#   pwsh -NoProfile -File tools/gpu.ps1 llm-start         # stop ComfyUI, start Strata preset "aaa" (detached)
+#   pwsh -NoProfile -File tools/gpu.ps1 llm-stop          # stop Strata, freeing GPU and RAM
+#   pwsh -NoProfile -File tools/gpu.ps1 llm-chat "hi"     # one chat request; prints the answer and tokens/s
+#   add -Force to gen/start/llm-start to ignore "user is at the keyboard".
+# ComfyUI and Strata do not fit in 16 GB of VRAM together: start stops Strata, llm-start stops ComfyUI.
+# Strata is installed by tools/gpu-node/setup-windows.ps1 (run on Windows); its API key stays on Windows and is read
+# over SSH when needed, never stored on the Mac or printed.
 #
 # Config: tools/gpu.local.json (git-ignored; host names and accounts stay off the public repo):
 #   {"host": "<tailscale name or 100.x>", "user": "<windows login>", "key": "~/.ssh/<key>",
-#    "repo": "C:\\path\\to\\AAA", "listen": "<windows tailscale 100.x>", "port": 8189, "idleMinutes": 10}
+#    "repo": "C:\\path\\to\\AAA", "listen": "<windows tailscale 100.x>", "port": 8189, "idleMinutes": 10,
+#    "llmPort": 8080, "llmPreset": "aaa"}
 # User preference (USER.md, 2026-11-27): when the user wants the computer, stop GPU work. So gen/start refuse
 # when the Windows console had input in the last idleMinutes, unless -Force.
 
 param(
-    [Parameter(Position = 0)][ValidateSet('status', 'gen', 'start', 'stop')][string] $Action = 'status',
+    [Parameter(Position = 0)][ValidateSet('status', 'gen', 'start', 'stop', 'llm-status', 'llm-start', 'llm-stop', 'llm-chat')][string] $Action = 'status',
     [Parameter(Position = 1)][string] $Jobs,
     [switch] $Force,
     [string] $Config = (Join-Path $PSScriptRoot 'gpu.local.json')
@@ -28,6 +36,10 @@ $ErrorActionPreference = 'Stop'
 if (!(Test-Path $Config)) { throw "missing $Config (see header for the fields)" }
 $cfg = Get-Content $Config -Raw | ConvertFrom-Json
 $port = if ($cfg.port) { [int]$cfg.port } else { 8189 }
+$llmPort = if ($cfg.llmPort) { [int]$cfg.llmPort } else { 8080 }
+$llmPreset = if ($cfg.llmPreset) { $cfg.llmPreset } else { 'aaa' }
+$llmBase = "http://$($cfg.host):$llmPort"
+$strataWin = '$env:LOCALAPPDATA\Strata\terminal\current\bin\strata.cmd'   # expanded on Windows
 $idleLimit = if ($cfg.idleMinutes) { [int]$cfg.idleMinutes } else { 10 }
 $key = $cfg.key -replace '^~', $HOME
 $knownHosts = Join-Path (Split-Path $key) 'aaa_known_hosts'
@@ -74,6 +86,27 @@ function Assert-Free([object] $st) {
     }
 }
 
+function Get-LlmKey {
+    # The key of the running launch, read on Windows; the last long token-like line of `strata launch --show-key`.
+    $out = Invoke-Win "& `"$strataWin`" launch --show-key --preset $llmPreset 2>&1"
+    $k = ($out -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^[A-Za-z0-9_\-\.]{16,}$' } | Select-Object -Last 1)
+    if (!$k) { $said = ($out -replace '\s+', ' '); throw ("could not read the Strata key; strata said: " + $said.Substring(0, [Math]::Min(200, $said.Length))) }
+    return $k
+}
+
+function Test-Llm([string] $Key) {
+    try { $r = Invoke-RestMethod "$llmBase/v1/models" -Headers @{ Authorization = "Bearer $Key" } -TimeoutSec 5; return $r } catch { return $null }
+}
+
+function Stop-Comfy {
+    $remote = "Get-CimInstance Win32_Process -Filter `"Name='python.exe'`" | Where-Object { `$_.CommandLine -like '*ComfyUI*main.py*' } | ForEach-Object { Stop-Process -Id `$_.ProcessId -Force; `$_.ProcessId }"
+    return (Invoke-Win $remote)
+}
+
+function Stop-Llm {
+    return (Invoke-Win "if (Test-Path `"$strataWin`") { & `"$strataWin`" launch --stop --preset $llmPreset 2>&1 | Select-Object -Last 3 } else { 'strata not installed' }" 120)
+}
+
 switch ($Action) {
     'status' {
         $st = Get-WinStatus
@@ -84,6 +117,7 @@ switch ($Action) {
     'start' {
         if (Test-Comfy) { Write-Output "ComfyUI already up at $server"; break }
         Assert-Free (Get-WinStatus)
+        $null = Stop-Llm   # free VRAM; harmless when Strata is not running or not installed
         # Win32_Process.Create detaches the server from the SSH session (OpenSSH kills its job object on exit).
         $serve = $cfg.repo.TrimEnd('\') + '\tools\image\serve.ps1'   # Windows path built on the Mac: no Join-Path
         $cmd = "powershell -NoProfile -ExecutionPolicy Bypass -File `"$serve`" -Listen $($cfg.listen) -Port $port"
@@ -94,8 +128,7 @@ switch ($Action) {
         throw "ComfyUI did not answer at $server within 120 s"
     }
     'stop' {
-        $remote = "Get-CimInstance Win32_Process -Filter `"Name='python.exe'`" | Where-Object { `$_.CommandLine -like '*ComfyUI*main.py*' } | ForEach-Object { Stop-Process -Id `$_.ProcessId -Force; `$_.ProcessId }"
-        $ids = Invoke-Win $remote
+        $ids = Stop-Comfy
         Write-Output ("stopped: " + ($(if ($ids) { $ids -replace "`n", ' ' } else { 'nothing running' })))
     }
     'gen' {
@@ -105,5 +138,43 @@ switch ($Action) {
         $py = (Get-Command python3 -ErrorAction SilentlyContinue)?.Source ?? 'python3'
         & $py -I (Join-Path $PSScriptRoot 'image/gen.py') $Jobs --server $server --fetch
         if ($LASTEXITCODE -ne 0) { throw "gen.py exited $LASTEXITCODE" }
+    }
+    'llm-status' {
+        $st = Invoke-Win "if (Test-Path `"$strataWin`") { & `"$strataWin`" launch --status 2>&1 | Select-Object -First 12 } else { 'strata not installed' }" 60
+        Write-Output $st
+        if ($st -notmatch 'not installed') {
+            $m = Test-Llm (Get-LlmKey)
+            Write-Output ("api $llmBase/v1: " + $(if ($m) { 'up, models: ' + (($m.data | ForEach-Object id) -join ', ') } else { 'not answering' }))
+        }
+    }
+    'llm-start' {
+        Assert-Free (Get-WinStatus)
+        $null = Stop-Comfy
+        $cmd = "cmd /c `"`"$strataWin`" launch --preset $llmPreset --yes --no-tui`""
+        $remote = "`$c = `"$cmd`"; `$r = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine=`$c}; `$r.ReturnValue"
+        $rc = Invoke-Win $remote
+        if ($rc.Trim() -ne '0') { throw "Win32_Process.Create returned $rc" }
+        # Loading ~43 GB of experts into RAM takes a while; the key exists once the launch has started.
+        foreach ($i in 1..120) {
+            Start-Sleep 5
+            try { $k = Get-LlmKey } catch { continue }
+            if (Test-Llm $k) { Write-Output "Strata up at $llmBase/v1 after $($i * 5) s"; return }
+        }
+        throw "Strata did not answer at $llmBase/v1 within 600 s; see: pwsh -NoProfile -File tools/gpu.ps1 llm-status"
+    }
+    'llm-stop' { Write-Output (Stop-Llm) }
+    'llm-chat' {
+        if (!$Jobs) { throw 'llm-chat needs a prompt' }
+        $k = Get-LlmKey
+        $m = Test-Llm $k
+        if (!$m) { throw "Strata not answering at $llmBase/v1; run llm-start" }
+        $body = @{ model = $m.data[0].id; messages = @(@{ role = 'user'; content = $Jobs }); max_tokens = 512 } | ConvertTo-Json -Depth 5
+        $t0 = Get-Date
+        $r = Invoke-RestMethod "$llmBase/v1/chat/completions" -Method Post -ContentType 'application/json; charset=utf-8' `
+            -Headers @{ Authorization = "Bearer $k" } -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 600
+        $sec = ((Get-Date) - $t0).TotalSeconds
+        Write-Output $r.choices[0].message.content
+        $n = $r.usage.completion_tokens
+        Write-Output ("--- model {0}, {1} tokens in {2:N1} s ({3:N1} tok/s incl. prompt)" -f $r.model, $n, $sec, ($n / [Math]::Max($sec, 0.01)))
     }
 }
