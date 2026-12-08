@@ -209,6 +209,7 @@ $pool = if ($terms) { 1000 } else { [math]::Min(1000, $take) }
 $successfulFeeds = 0
 $succeededSources = [Collections.Generic.List[string]]::new()
 $partialSources = [Collections.Generic.List[string]]::new()
+$partialNotes = [Collections.Generic.List[string]]::new()   # why a source is partial (kept in sample-summary.json)
 $failedSources = [Collections.Generic.List[string]]::new()
 # LINQ's stable sort preserves API order for equal timestamps on both PowerShell versions.
 $byTime = [Func[object,string]] { param($lead) $lead.TimeUtc }
@@ -475,7 +476,14 @@ foreach ($source in $selectedSources) {
                     for ($page = 0; $page -lt $maxPages; $page++) {
                         Start-Sleep -Seconds 1
                         $uri = "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=$sr&after=$($start.ToUnixTimeSeconds())&before=$before&limit=100&sort=desc&fields=id,title,selftext,url,created_utc,score,num_comments"
-                        try { $posts = @((Read-Feed $uri).data) } catch { Write-Warning "$source r/$sr page $page failed: $($_.Exception.Message)"; $partFail++; break }; $partOk++
+                        # arctic-shift answers 422 now and then for a query that works seconds later (2026-12-08: r/AI_Agents
+                        # page 0, r/ClaudeAI page 4). Every daily since 12-02 was 'partial' and the sample cutoff never moved.
+                        $posts = $null; $err = $null
+                        for ($try = 0; $try -lt 3; $try++) {
+                            if ($try) { Start-Sleep -Seconds (4 * $try) }
+                            try { $posts = @((Read-Feed $uri).data); $err = $null; break } catch { $err = $_.Exception.Message }
+                        }
+                        if ($err) { Write-Warning "$source r/$sr page $page failed: $err"; $partialNotes.Add("$source r/$sr page ${page}: $err"); $partFail++; break }; $partOk++
                         foreach ($p in $posts) { if ($p) { $mine.Add($p) } }
                         if ($posts.Count -lt 100) { break }
                         $before = [long]$posts[-1].created_utc
@@ -687,6 +695,7 @@ if ($OutDir) {
     $sumSucceeded = @($succeededSources)
     $sumPartial = @($partialSources)
     $sumFailed = @($failedSources)
+    $sumNotes = @($partialNotes)
     $sumTargeted = $isTargeted
     if ($isTargeted -and (Test-Path -LiteralPath $summaryPath)) {
         try {
@@ -698,6 +707,8 @@ if ($OutDir) {
             $sumSucceeded = @(@(& $keep $oldSum.succeeded) + @($succeededSources) | Select-Object -Unique)
             $sumPartial = @(@(& $keep $oldSum.partial) + @($partialSources) | Select-Object -Unique)
             $sumFailed = @(@(& $keep $oldSum.failed) + @($failedSources) | Select-Object -Unique)
+            # Notes start with the source name; keep those of sources this targeted run did not retry.
+            $sumNotes = @(@($oldSum.partialNotes | Where-Object { $n = [string]$_; $n -and !@($selectedSources | Where-Object { $n.StartsWith("$_ ") }).Count }) + @($partialNotes))
             if ($oldSum.since) {
                 $oldSince = [DateTimeOffset]::Parse([string]$oldSum.since)
                 if ($oldSince -lt $sumSince) { $sumSince = $oldSince }
@@ -715,6 +726,7 @@ if ($OutDir) {
         since = $sumSince.ToUniversalTime().ToString('o'); until = $sumUntil.ToUniversalTime().ToString('o')
         fetchedUtc = [DateTimeOffset]::UtcNow.ToString('o'); interest = @($Interest)
         succeeded = @($sumSucceeded); partial = @($sumPartial); failed = @($sumFailed)
+        partialNotes = @($sumNotes | Select-Object -First 20)
         targeted = $sumTargeted
         complete = (!$sumTargeted -and $sumSucceeded.Count -gt 0 -and $sumFailed.Count -eq 0 -and $sumPartial.Count -eq 0)
     }
