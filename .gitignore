@@ -88,3 +88,9 @@ trips/
 tools/xhs/bin/
 tools/xhs/home/
 tools/xhs/data/
+
+# 2026-12-08: binaries and raw agent logs stay out of the public repo; conclusions go in RESULT.md
+*.whl
+experiments/**/agent-*.log
+experiments/**/dispatch.log
+experiments/**/*-dispatch.out

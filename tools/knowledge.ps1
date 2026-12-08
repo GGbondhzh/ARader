@@ -96,7 +96,9 @@ switch ($PSCmdlet.ParameterSetName) {
         $source = $Add.source
         $viaKey = $null
         if ($Add.via) {                       # credit goes to the entry that led here
-            $viaKey = Get-LeadKey $Add.via
+            # Agents copy keys from merged.json (e.g. reddit:1ye5kfq); a canonical key is accepted as-is. 2026-12-07: two
+            # unattended dailies never shipped because via='reddit:<id>' failed the URL check three ticks in a row.
+            $viaKey = if ([string]$Add.via -match '^(paper|gh|gh-rel|reddit|youtube):\S+$') { ([string]$Add.via).Trim() } else { Get-LeadKey $Add.via }
             if (!$latest.Contains($viaKey)) { throw "via is not in the ledger yet: $viaKey" }
             $source = $latest[$viaKey].source
         }
