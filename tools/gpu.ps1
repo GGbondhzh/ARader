@@ -13,6 +13,9 @@
 #   pwsh -NoProfile -File tools/gpu.ps1 llm-start         # stop ComfyUI, start Strata preset "aaa" (detached)
 #   pwsh -NoProfile -File tools/gpu.ps1 llm-stop          # stop Strata, freeing GPU and RAM
 #   pwsh -NoProfile -File tools/gpu.ps1 llm-chat "hi"     # one chat request; prints the answer and tokens/s
+#   pwsh -NoProfile -File tools/gpu.ps1 llm-complete prompt.txt [-MaxTokens N]
+#                                                         # prompt from a UTF-8 file, temperature 0, prints only the
+#                                                         # answer (for scripts such as triage-leads.ps1 -Agent strata)
 #   add -Force to gen/start/llm-start to ignore "user is at the keyboard".
 # ComfyUI and Strata do not fit in 16 GB of VRAM together: start stops Strata, llm-start stops ComfyUI.
 # Strata is installed by tools/gpu-node/setup-windows.ps1 (run on Windows); its API key stays on Windows and is read
@@ -26,9 +29,10 @@
 # when the Windows console had input in the last idleMinutes, unless -Force.
 
 param(
-    [Parameter(Position = 0)][ValidateSet('status', 'gen', 'start', 'stop', 'llm-status', 'llm-start', 'llm-stop', 'llm-chat')][string] $Action = 'status',
+    [Parameter(Position = 0)][ValidateSet('status', 'gen', 'start', 'stop', 'llm-status', 'llm-start', 'llm-stop', 'llm-chat', 'llm-complete')][string] $Action = 'status',
     [Parameter(Position = 1)][string] $Jobs,
     [switch] $Force,
+    [ValidateRange(16, 65536)][int] $MaxTokens = 8192,
     [string] $Config = (Join-Path $PSScriptRoot 'gpu.local.json')
 )
 $ErrorActionPreference = 'Stop'
@@ -165,6 +169,20 @@ switch ($Action) {
         throw "Strata did not answer at $llmBase/v1 within 600 s; see: pwsh -NoProfile -File tools/gpu.ps1 llm-status"
     }
     'llm-stop' { Write-Output (Stop-Llm) }
+    'llm-complete' {
+        if (!$Jobs -or !(Test-Path -LiteralPath $Jobs)) { throw 'llm-complete needs a prompt file' }
+        $prompt = [IO.File]::ReadAllText((Resolve-Path -LiteralPath $Jobs).Path, [Text.Encoding]::UTF8)
+        $k = Get-LlmKey
+        $m = Test-Llm $k
+        if (!$m) { throw "Strata not answering at $llmBase/v1; run llm-start" }
+        $body = @{ model = $m.data[0].id; messages = @(@{ role = 'user'; content = $prompt }); max_tokens = $MaxTokens; temperature = 0 } | ConvertTo-Json -Depth 5
+        $t0 = Get-Date
+        $r = Invoke-RestMethod "$llmBase/v1/chat/completions" -Method Post -ContentType 'application/json; charset=utf-8' `
+            -Headers @{ Authorization = "Bearer $k" } -Body ([Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 1800
+        $sec = ((Get-Date) - $t0).TotalSeconds
+        [Console]::Error.WriteLine(("strata: prompt {0} tok, answer {1} tok, {2:N1} s, finish {3}" -f $r.usage.prompt_tokens, $r.usage.completion_tokens, $sec, $r.choices[0].finish_reason))
+        Write-Output $r.choices[0].message.content
+    }
     'llm-chat' {
         if (!$Jobs) { throw 'llm-chat needs a prompt' }
         $k = Get-LlmKey
