@@ -150,8 +150,10 @@ switch ($Action) {
     'llm-start' {
         Assert-Free (Get-WinStatus)
         $null = Stop-Comfy
-        $cmd = "cmd /c `"`"$strataWin`" launch --preset $llmPreset --yes --no-tui`""
-        $remote = "`$c = `"$cmd`"; `$r = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine=`$c}; `$r.ReturnValue"
+        # Build the command line on Windows by concatenation: nesting cmd's quotes inside a PowerShell "..." string
+        # broke parsing there (UnexpectedToken). $strataWin is '$env:LOCALAPPDATA\...' and expands on Windows.
+        $exe = $strataWin -replace '^\$env:LOCALAPPDATA', ''
+        $remote = "`$c = 'cmd /c `"`"' + `$env:LOCALAPPDATA + '$exe`" launch --preset $llmPreset --yes --no-tui`"'; `$r = Invoke-CimMethod Win32_Process -MethodName Create -Arguments @{CommandLine=`$c}; `$r.ReturnValue"
         $rc = Invoke-Win $remote
         if ($rc.Trim() -ne '0') { throw "Win32_Process.Create returned $rc" }
         # Loading ~43 GB of experts into RAM takes a while; the key exists once the launch has started.
