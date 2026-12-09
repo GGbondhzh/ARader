@@ -9,6 +9,7 @@
 #   pwsh -NoProfile -File tools/gpu.ps1 gen jobs.json     # run local-image-gen jobs remotely, images land in tools/image/out/comfy/
 #   pwsh -NoProfile -File tools/gpu.ps1 start             # start ComfyUI on the Windows Tailscale address (detached)
 #   pwsh -NoProfile -File tools/gpu.ps1 stop              # stop that ComfyUI, freeing the GPU
+#   (status also lists RAM, CPU, Strata/ComfyUI processes and whether Strata listens; used by tools/gpu-panel)
 #   pwsh -NoProfile -File tools/gpu.ps1 llm-status        # Strata (Qwen3.8-Flash-Next) serving? address
 #   pwsh -NoProfile -File tools/gpu.ps1 llm-start         # stop ComfyUI, start Strata preset "aaa" (detached)
 #   pwsh -NoProfile -File tools/gpu.ps1 llm-stop          # stop Strata, freeing GPU and RAM
@@ -77,10 +78,21 @@ if ($line) {
     else { $idle = 0 }
 }
 $g = (& nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu --format=csv,noheader,nounits 2>$null) -split ',\s*'
-$comfy = @(Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object { $_.CommandLine -like '*ComfyUI*main.py*' }).Count
-[pscustomobject]@{ consoleIdleMin = $idle; gpu = $g[0]; memUsedMB = [int]$g[1]; memTotalMB = [int]$g[2]; utilPct = [int]$g[3]; comfyProcs = $comfy } | ConvertTo-Json -Compress
+$all = @(Get-CimInstance Win32_Process)
+$comfy = @($all | Where-Object { $_.Name -eq 'python.exe' -and $_.CommandLine -like '*ComfyUI*main.py*' }).Count
+# Processes worth watching: anything run from the Strata folder, and ComfyUI's python. Memory is the working set.
+$procs = @($all | Where-Object { $_.ExecutablePath -like '*\Strata\*' -or $_.CommandLine -like '*ComfyUI*main.py*' } | ForEach-Object {
+    $kind = if ($_.CommandLine -like '*ComfyUI*main.py*') { 'comfy' } else { 'strata' }
+    [pscustomobject]@{ kind = $kind; name = $_.Name; pid = [int]$_.ProcessId; memMB = [int]($_.WorkingSetSize / 1MB) }
+} | Sort-Object memMB -Descending | Select-Object -First 8)
+$os = Get-CimInstance Win32_OperatingSystem
+$cpu = [int](Get-CimInstance Win32_Processor | Measure-Object LoadPercentage -Average).Average
+$listen = [bool](Get-NetTCPConnection -LocalPort __LLMPORT__ -State Listen -ErrorAction SilentlyContinue)
+[pscustomobject]@{ consoleIdleMin = $idle; gpu = $g[0]; memUsedMB = [int]$g[1]; memTotalMB = [int]$g[2]; utilPct = [int]$g[3]; comfyProcs = $comfy
+    ramTotalMB = [int]($os.TotalVisibleMemorySize / 1KB); ramFreeMB = [int]($os.FreePhysicalMemory / 1KB); cpuPct = $cpu
+    llmListening = $listen; procs = $procs } | ConvertTo-Json -Compress -Depth 4
 '@
-    return (Invoke-Win $remote) | ConvertFrom-Json
+    return (Invoke-Win ($remote -replace '__LLMPORT__', $llmPort)) | ConvertFrom-Json
 }
 
 function Assert-Free([object] $st) {
@@ -116,7 +128,8 @@ switch ($Action) {
         $st = Get-WinStatus
         $st | Add-Member comfyHttp (Test-Comfy)
         $st | Add-Member server $server
-        $st | ConvertTo-Json
+        $st | Add-Member llmServer "$llmBase/v1"
+        $st | ConvertTo-Json -Depth 4
     }
     'start' {
         if (Test-Comfy) { Write-Output "ComfyUI already up at $server"; break }
