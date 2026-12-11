@@ -9,6 +9,7 @@
 # -GitHubTrending adds GitHub's trend snapshots (monthly covered 10/19 repos in the 2026-11-29 check); sample daily to build history.
 # -SkillsTrending adds skills.sh 24h trending skills (covered 10/10 top skills in the 2026-11-29 check); sample once daily.
 # -Trendshift adds the daily homepage snapshot (5/5 repos in the 2026-11-29 check); sample once daily to build history.
+# -Juejin adds the juejin.cn AI hot list (20 Chinese developer articles, no login; 2026-12-11 check); sample once daily.
 # -Sources selects an exact list of sources (canonical names, shard slugs, or switch names; comma-separated or array)
 # instead of the default three plus switches; useful for single-source retries or targeted sampling.
 [CmdletBinding()]
@@ -39,6 +40,8 @@ param(
     [string[]] $GitHubTrendingSince = @('daily','weekly','monthly'),
     [switch] $SkillsTrending,
     [switch] $Trendshift,
+    [switch] $Juejin,
+    [string] $JuejinCategory = '6809637773935378440',   # juejin.cn category 'AI' (rengong zhineng)
     # Open-ended wide-recall switches (2026-12-04 open-discovery experiment; no hardcoded product keywords).
     [switch] $HNBroad,
     [int] $HNBroadMinPoints = 10,
@@ -54,7 +57,7 @@ $ErrorActionPreference = 'Stop'
 if ($Since -ge $Until) { throw 'Since must be earlier than Until.' }
 $start = $Since.ToUniversalTime()
 $end = $Until.ToUniversalTime()
-$snapshotSources = 'GitHub Trending', 'skills.sh Trending', 'Trendshift'   # kept in page order, fetch-time stamps
+$snapshotSources = 'GitHub Trending', 'skills.sh Trending', 'Trendshift', 'Juejin'   # kept in page order, fetch-time stamps
 
 function Read-Feed([string] $Uri) {
     # Windows PowerShell lacks HTTP retries and guesses a legacy encoding for JSON without a charset.
@@ -235,6 +238,7 @@ $sourceMap = @{
     'skillstrending'     = 'skills.sh Trending'
     'skills.sh'          = 'skills.sh Trending'
     'trendshift'         = 'Trendshift'
+    'juejin'             = 'Juejin'
     'hn broad'           = 'HN Broad'
     'hn-broad'           = 'HN Broad'
     'hnbroad'            = 'HN Broad'
@@ -243,19 +247,19 @@ $sourceMap = @{
     'rss'                = 'Feeds'
 }
 if ($PSBoundParameters.ContainsKey('Sources')) {
-    if ($HNStories -or $Reddit -or $YouTube -or $GitHubTrending -or $SkillsTrending -or $Trendshift -or $HNBroad -or $Lobsters -or $Feeds) {
-        throw 'Do not combine -Sources with source switches (-HNStories, -Reddit, -YouTube, -GitHubTrending, -SkillsTrending, -Trendshift, -HNBroad, -Lobsters, -Feeds).'
+    if ($HNStories -or $Reddit -or $YouTube -or $GitHubTrending -or $SkillsTrending -or $Trendshift -or $Juejin -or $HNBroad -or $Lobsters -or $Feeds) {
+        throw 'Do not combine -Sources with source switches (-HNStories, -Reddit, -YouTube, -GitHubTrending, -SkillsTrending, -Trendshift, -Juejin, -HNBroad, -Lobsters, -Feeds).'
     }
     $requested = @($Sources | ForEach-Object { $_ -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     if (!$requested.Count) {
-        throw 'Sources is empty; give one or more of: Show HN, HF Daily Papers, V2EX, HN, HN Broad, Reddit, YouTube, Lobsters, Feeds, GitHub Trending, skills.sh Trending, Trendshift.'
+        throw 'Sources is empty; give one or more of: Show HN, HF Daily Papers, V2EX, HN, HN Broad, Reddit, YouTube, Lobsters, Feeds, GitHub Trending, skills.sh Trending, Trendshift, Juejin.'
     }
     $selectedList = [Collections.Generic.List[string]]::new()
     $seenSources = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($token in $requested) {
         $key = ($token.ToLowerInvariant() -replace '\s+', ' ')
         if (!$sourceMap.ContainsKey($key)) {
-            throw "Unknown source '$token'. Valid sources: Show HN, HF Daily Papers, V2EX, HN, HN Broad, Reddit, YouTube, Lobsters, Feeds, GitHub Trending, skills.sh Trending, Trendshift."
+            throw "Unknown source '$token'. Valid sources: Show HN, HF Daily Papers, V2EX, HN, HN Broad, Reddit, YouTube, Lobsters, Feeds, GitHub Trending, skills.sh Trending, Trendshift, Juejin."
         }
         $canonical = $sourceMap[$key]
         if ($seenSources.Add($canonical)) { $selectedList.Add($canonical) }
@@ -272,6 +276,7 @@ if ($PSBoundParameters.ContainsKey('Sources')) {
     if ($GitHubTrending) { $selectedSources += 'GitHub Trending' }
     if ($SkillsTrending) { $selectedSources += 'skills.sh Trending' }
     if ($Trendshift) { $selectedSources += 'Trendshift' }
+    if ($Juejin) { $selectedSources += 'Juejin' }
 }
 foreach ($source in $selectedSources) {
     $partOk = 0; $partFail = 0   # sub-requests (HF days, HN pages, Reddit pages): one failing keeps the rest
@@ -598,6 +603,29 @@ foreach ($source in $selectedSources) {
                     if ($row.Description) { $title += ": $($row.Description)" }
                     New-Lead $source $time "$title [Trendshift #$($row.Rank)]" $row.Url $row.Project
                 }
+            }
+            'Juejin' {
+                # Hot list of one juejin.cn category: open JSON GET, no cookie (2026-12-11). The list has no publish
+                # time (ctime is 0), so it is a snapshot stamped at fetch time and kept in rank order.
+                if ($JuejinCategory -notmatch '^[0-9]+$') { throw "JuejinCategory must be digits: $JuejinCategory" }
+                $result = Read-Feed "https://api.juejin.cn/content_api/v1/content/article_rank?category_id=$JuejinCategory&type=hot"
+                if ($result.err_no -ne 0) { throw "juejin err_no $($result.err_no): $($result.err_msg)" }
+                $time = [DateTimeOffset]::UtcNow
+                if ($time -ge $end) { $time = $end.AddTicks(-1) }
+                if ($time -lt $start) { $time = $start }
+                $rank = 0; $rows = 0
+                foreach ($entry in @($result.data)) {
+                    $rank++
+                    $id = [string]$entry.content.content_id
+                    $title = ([string]$entry.content.title -replace '\s+', ' ').Trim()
+                    if ($id -notmatch '^[0-9]+$' -or !$title) { continue }
+                    $rows++
+                    $author = ([string]$entry.author.name -replace '\s+', ' ').Trim()
+                    $snippet = Clean-Snippet ([string]$entry.content.brief)
+                    if ($author) { $title += " ($author)" }
+                    New-Lead $source $time "$title [Juejin #$rank]" "https://juejin.cn/post/$id" $null $snippet
+                }
+                if (!$rows) { throw 'No articles parsed from the juejin hot list' }
             }
             'YouTube' {
                 if (!(Get-Command yt-dlp -ErrorAction SilentlyContinue)) { throw 'yt-dlp not on PATH; see DEPENDENCIES.md' }

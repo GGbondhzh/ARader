@@ -77,6 +77,11 @@ function Get-FixtureReply([uri] $Address, [string] $CommandName) {
             $hf[$Matches[1]]
         }
         'www.v2ex.com' { $v2 }
+        'api.juejin.cn' {
+            if ($Address.AbsolutePath -ne '/content_api/v1/content/article_rank' -or $Address.Query -notmatch '[?&]type=hot') { throw "Unexpected Juejin request: $Address" }
+            $juejinRequests.Add($Address)
+            $juejinFixture
+        }
         default { throw "Unexpected fixture URI: $Address" }
     }
     $json = ConvertTo-Json -InputObject $payload -Depth 5 -Compress
@@ -920,5 +925,32 @@ console.log(JSON.stringify({ status: 'SUCCESS', response: JSON.stringify(out) })
         Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
+}
+Check 'Juejin reads the AI hot list in rank order, skips bad rows, stamps the window and fails on err_no or an empty list' {
+    $juejinRequests = [Collections.Generic.List[uri]]::new()
+    $juejinFixture = @{ err_no = 0; err_msg = 'success'; data = @(
+        @{ content = @{ content_id = '7715390924095963151'; title = "  agent`n swarm  "; brief = '<b>short</b> note' }; author = @{ name = 'ann' } },
+        @{ content = @{ content_id = 'not-a-number'; title = 'bad id' }; author = @{ name = 'x' } },
+        @{ content = @{ content_id = '42'; title = 'second' }; author = @{} }
+    ) }
+    $jArgs = @{ Since = $since.AddMilliseconds(150); Until = $since.AddMilliseconds(250); Juejin = $true; WarningAction = 'SilentlyContinue' }
+    $rows = @(& $Collector @jArgs | Where-Object Source -eq 'Juejin')
+    if ($juejinRequests.Count -ne 1 -or $juejinRequests[0].Query -notmatch 'category_id=6809637773935378440' -or $rows.Count -ne 2 -or
+        $rows[0].Title -cne 'agent swarm (ann) [Juejin #1]' -or $rows[0].Url -cne 'https://juejin.cn/post/7715390924095963151' -or
+        $rows[0].Snippet -cne 'short note' -or $rows[1].Title -cne 'second [Juejin #3]' -or $rows[1].Url -cne 'https://juejin.cn/post/42') {
+        throw "Unexpected Juejin rows: $($rows.Title -join ' | ')"
+    }
+    foreach ($row in $rows) {
+        $time = [DateTimeOffset]::Parse($row.TimeUtc)
+        if ($time -lt $jArgs.Since -or $time -ge $jArgs.Until) { throw "Juejin timestamp outside window: $time" }
+    }
+    $jArgs.Since = $since; $jArgs.Until = $until
+    foreach ($juejinFixture in @{ err_no = 403; err_msg = 'denied'; data = @() }, @{ err_no = 0; err_msg = 'success'; data = @() }) {
+        $remaining = @(& $Collector @jArgs -WarningVariable jw)
+        if (!$remaining.Count -or 'Juejin' -in $remaining.Source -or !($jw -match 'Juejin unavailable.*(err_no 403|No articles)')) {
+            throw "Expected a Juejin warning and results from other feeds: $($jw -join '; ')"
+        }
+    }
+    $true
 }
 if ($failures) { throw "$failures check(s) failed" }

@@ -60,6 +60,7 @@ function Get-PlatformName([string] $SourceName) {
         'HF Daily Papers'    { 'hf' }
         'GitHub Trending'    { 'github' }
         'Trendshift'         { 'trendshift' }
+        'Juejin'             { 'juejin' }
         'skills.sh Trending' { 'skills.sh' }
         default              { $SourceName.ToLowerInvariant() }
     }
@@ -74,7 +75,7 @@ function Get-DistinctPlatforms([object[]] $Sources) {
 }
 
 function Clean-TitleForTriage([string] $Title) {
-    ($Title -replace '\s*\[(?:r/\w+\s+\d+|\d+|\+\d+\s+stars\s+[^\]]+|Trendshift\s+#\d+|\d+\s+installs[^\]]*)\]\s*$', '').Trim()
+    ($Title -replace '\s*\[(?:r/\w+\s+\d+|\d+|\+\d+\s+stars\s+[^\]]+|(?:Trendshift|Juejin)\s+#\d+|\d+\s+installs[^\]]*)\]\s*$', '').Trim()
 }
 
 function Get-RuleTrack($Lead) {
@@ -85,7 +86,7 @@ function Get-RuleTrack($Lead) {
         $ftitle = if ($Lead.PSObject.Properties['Title'] -and $Lead.Title) { [string]$Lead.Title } else { '' }
         if ($ftitle -notmatch '^\[AIHOT\]') { return 'official' }
     }
-    $hasDisc = @($srcs | Where-Object { $_ -in 'Reddit', 'V2EX', 'YouTube', 'Lobsters', 'HN Broad' }).Count -gt 0
+    $hasDisc = @($srcs | Where-Object { $_ -in 'Reddit', 'V2EX', 'Juejin', 'YouTube', 'Lobsters', 'HN Broad' }).Count -gt 0
     $hasChart = @($srcs | Where-Object { $_ -in 'GitHub Trending', 'Trendshift', 'Show HN' }).Count -gt 0
     if ($hasDisc -and !$hasChart) { return 'experience' }
     if (($srcs -contains 'HN') -and !$hasChart -and (!$Lead.Project -or $Lead.Project -notmatch 'github\.com')) { return 'experience' }
@@ -113,7 +114,7 @@ function Get-EffectiveEngagement($Lead) {
 
 function Get-PrimarySource($Lead) {
     $srcs = @($Lead.Sources)
-    $prio = @('Feeds', 'Lobsters', 'V2EX', 'Show HN', 'HN', 'HN Broad', 'GitHub Trending', 'Trendshift', 'HF Daily Papers', 'YouTube', 'Reddit', 'skills.sh Trending')
+    $prio = @('Feeds', 'Lobsters', 'V2EX', 'Juejin', 'Show HN', 'HN', 'HN Broad', 'GitHub Trending', 'Trendshift', 'HF Daily Papers', 'YouTube', 'Reddit', 'skills.sh Trending')
     foreach ($p in $prio) {
         if ($srcs -contains $p) { return $p }
     }
@@ -164,7 +165,7 @@ function Select-StratifiedPool([object[]] $Unseen, [int] $Cap) {
     }
     # Source-stratified Round-Robin so no single high-volume source or keyword RuleScore cutoff silences V2EX/Feeds/broad leads.
     $buckets = [ordered]@{}
-    $sourceOrder = @('Feeds', 'Lobsters', 'V2EX', 'Show HN', 'HN', 'HN Broad', 'GitHub Trending', 'Trendshift', 'HF Daily Papers', 'YouTube', 'Reddit', 'skills.sh Trending')
+    $sourceOrder = @('Feeds', 'Lobsters', 'V2EX', 'Juejin', 'Show HN', 'HN', 'HN Broad', 'GitHub Trending', 'Trendshift', 'HF Daily Papers', 'YouTube', 'Reddit', 'skills.sh Trending')
     foreach ($sn in $sourceOrder) { $buckets[$sn] = [Collections.Generic.List[object]]::new() }
     foreach ($l in $filtered) {
         $ps = Get-PrimarySource $l

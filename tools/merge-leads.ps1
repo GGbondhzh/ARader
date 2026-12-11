@@ -80,7 +80,7 @@ function Extract-SnippetProject([string] $Snippet) {
 $genericTitleRx = '(?i)\b(weekly|daily|monthly|megathread|self[- ]?promotion|showcase thread|what is the best|what are your|how do you use|anyone else)\b'
 function Get-DiscussionTitleKey([string] $Title) {
     if (!$Title -or $Title -match $genericTitleRx) { return $null }
-    $t = ($Title -replace '\s*\[(?:r/\w+\s+\d+|\d+|\+\d+\s+stars\s+[^\]]+|Trendshift\s+#\d+|\d+\s+installs[^\]]*)\]\s*$', '').ToLowerInvariant()
+    $t = ($Title -replace '\s*\[(?:r/\w+\s+\d+|\d+|\+\d+\s+stars\s+[^\]]+|(?:Trendshift|Juejin)\s+#\d+|\d+\s+installs[^\]]*)\]\s*$', '').ToLowerInvariant()
     $t = ([regex]::Replace($t, '[^a-z0-9\u4e00-\u9fff]+', ' ')).Trim()
     if ($t.Length -lt 24) { return $null }
     "title:$t"
