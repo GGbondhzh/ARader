@@ -23,6 +23,17 @@ for ($i = 0; $i -lt $names.Count; $i++) {
     $v2 += @{ created = $epoch + $offsets[$i]; title = "v2-$name"; url = "https://example.org/v2/$name" }
 }
 
+# An HTTP error that carries a status code the way Invoke-RestMethod/Invoke-WebRequest errors do (Exception.Response.StatusCode).
+class FixtureHttpError : Exception {
+    [object] $Response
+    FixtureHttpError([int] $Code) : base("Fixture HTTP $Code") { $this.Response = [pscustomobject]@{ StatusCode = $Code } }
+}
+# discover.ps1 waits 5/15/30 s between feed retries; record the waits instead of sleeping.
+$sleeps = [Collections.Generic.List[double]]::new()
+function Start-Sleep { param([double] $Seconds, [int] $Milliseconds) $sleeps.Add($Seconds) }
+$hfStatus = @{}        # date -> HTTP status the HF fixture answers with
+$hnFlakyPages = @{}    # HN page -> failures left before it answers
+$hfRequestedDays = [Collections.Generic.List[string]]::new()
 function Get-FixtureReply([uri] $Address, [string] $CommandName) {
     if ($unavailable -contains $Address.Host) { throw "Fixture feed unavailable: $($Address.Host)" }
     if ($Address.Host -eq 'github.com') {
@@ -64,6 +75,7 @@ function Get-FixtureReply([uri] $Address, [string] $CommandName) {
                 $page = [int] $Matches[1]
                 $hnRequestedPages.Add($page)
                 if ($page -eq $hnFailedPage) { throw "Fixture HN page $page unavailable" }
+                if ($hnFlakyPages[$page] -gt 0) { $hnFlakyPages[$page]--; throw "Fixture HN page $page timed out" }
                 @{ hits = @($hnStoryPages[$page]); nbPages = $hnPageCount }
             } elseif ($Address.Query -match 'tags=story') {
                 @{ hits = $hnBroadFixture }
@@ -74,6 +86,8 @@ function Get-FixtureReply([uri] $Address, [string] $CommandName) {
         'lobste.rs' { $lobstersFixture }
         'huggingface.co' {
             if ($Address.Query -notmatch '[?&]date=(\d{4}-\d{2}-\d{2})') { throw 'Missing HF date' }
+            $hfRequestedDays.Add($Matches[1])
+            if ($hfStatus[$Matches[1]]) { throw [FixtureHttpError]::new($hfStatus[$Matches[1]]) }
             $hf[$Matches[1]]
         }
         'www.v2ex.com' { $v2 }
@@ -268,8 +282,10 @@ Check 'Ordinary HN pages stop at nbPages or the budget and survive a failed page
     $hnRequestedPages.Clear()
     $hnPageCount = 4
     $hnFailedPage = 1
+    $sleeps.Clear()
     $rows = @(& $Collector @argsForHn -HNPageBudget 3 -WarningVariable hnWarnings | Where-Object Source -eq 'HN')
-    if (($hnRequestedPages -join ',') -cne '0,1,2' -or ($rows.Title -join ',') -cne 'story-0 [3],story-2 [3]' -or
+    # Page 1 is tried once and retried three times (5, 15, 30 s); the host then counts as down until it answers.
+    if (($hnRequestedPages -join ',') -cne '0,1,1,1,1,2' -or ($sleeps -join ',') -cne '5,15,30' -or ($rows.Title -join ',') -cne 'story-0 [3],story-2 [3]' -or
         -not ($hnWarnings -match "query 'fixture' page 1 failed") -or
         -not ($hnWarnings -match 'page budget 3 of 4')) { throw 'Expected the successful pages and warnings for the failure and custom budget' }
     $true
@@ -490,6 +506,61 @@ Check 'discover writes sample-summary.json with per-source status and complete f
         $merged = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger)
         $s1.complete -eq $true -and @($s1.failed).Count -eq 0 -and $s2.complete -eq $false -and (@($s2.failed) -contains 'V2EX') -and $merged.Count -gt 0
     } finally { $unavailable = @(); Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Check 'A timed-out HN page is retried and the sample stays complete' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-retry-" + [guid]::NewGuid().ToString('N'))
+    try {
+        $hnStoryPages = @{ 0 = @{ created_at_i = $epoch; title = 'story-0'; objectID = 'story-0'; points = 3 } }
+        $hnRequestedPages = [Collections.Generic.List[int]]::new()
+        $hnPageCount = 1; $hnFailedPage = -1; $hnFlakyPages = @{ 0 = 2 }
+        $sleeps.Clear()
+        $rows = @(& $Collector -Since $since -Until $until -HNStories -HNQuery 'fixture' -OutDir $dir -WarningAction SilentlyContinue | Where-Object Source -eq 'HN')
+        $sum = Get-Content -Raw (Join-Path $dir 'sample-summary.json') | ConvertFrom-Json
+        if ($rows.Count -ne 1 -or ($hnRequestedPages -join ',') -cne '0,0,0' -or ($sleeps -join ',') -cne '5,15' -or
+            !$sum.complete -or @($sum.partial).Count) { throw "pages $($hnRequestedPages -join ','); sleeps $($sleeps -join ','); $($sum | ConvertTo-Json -Compress)" }
+        $true
+    } finally { $hnFlakyPages = @{}; Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Check 'HF 400 for the not-yet-published end day is skipped; 400 for an earlier day is partial with a note and no retry' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-hf400-" + [guid]::NewGuid().ToString('N'))
+    try {
+        $hfRequestedDays = [Collections.Generic.List[string]]::new()
+        $hfStatus = @{ '2026-01-02' = 400 }
+        $sleeps.Clear()
+        $rows = @(& $Collector -Since $since -Until $until -Sources 'HF Daily Papers' -OutDir $dir -WarningAction SilentlyContinue)
+        $sum = Get-Content -Raw (Join-Path $dir 'sample-summary.json') | ConvertFrom-Json
+        if (($hfRequestedDays -join ',') -cne '2026-01-02,2026-01-01' -or $sleeps.Count -or
+            ($rows.Title -join ',') -cne 'hf-start' -or (@($sum.succeeded) -join ',') -cne 'HF Daily Papers' -or @($sum.partialNotes).Count) {
+            throw "end day: days $($hfRequestedDays -join ','); rows $($rows.Title -join ','); $($sum | ConvertTo-Json -Compress)"
+        }
+        Remove-Item -LiteralPath $dir -Recurse -Force
+        $hfStatus = @{ '2026-01-01' = 400 }
+        $rows = @(& $Collector -Since $since -Until $until -Sources 'HF Daily Papers' -OutDir $dir -WarningAction SilentlyContinue)
+        $sum = Get-Content -Raw (Join-Path $dir 'sample-summary.json') | ConvertFrom-Json
+        if ($sleeps.Count -or (@($sum.partial) -join ',') -cne 'HF Daily Papers' -or
+            @($sum.partialNotes).Count -ne 1 -or !([string]$sum.partialNotes[0]).StartsWith('HF Daily Papers 2026-01-01 failed: ')) {
+            throw "earlier day: sleeps $($sleeps -join ','); $($sum | ConvertTo-Json -Compress)"
+        }
+        $true
+    } finally { $hfStatus = @{}; Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+Check 'A targeted retry of HN replaces HN notes but keeps HN Broad and Reddit notes' {
+    $dir = Join-Path ([IO.Path]::GetTempPath()) ("discover-notes-" + [guid]::NewGuid().ToString('N'))
+    try {
+        $null = New-Item -ItemType Directory -Path $dir
+        $old = [ordered]@{ since = $since.ToString('o'); until = $until.ToString('o'); succeeded = @('Show HN'); partial = @('HN', 'HN Broad', 'Reddit'); failed = @()
+            partialNotes = @("HN query 'x' page 0 failed: t", 'HN Broad page 1 failed: t', 'Reddit r/a page 0: 422'); targeted = $false; complete = $false }
+        [IO.File]::WriteAllText((Join-Path $dir 'sample-summary.json'), (ConvertTo-Json -InputObject $old -Depth 5), [Text.UTF8Encoding]::new($false))
+        $hnStoryPages = @{ 0 = @{ created_at_i = $epoch; title = 'story-0'; objectID = 'story-0'; points = 3 } }
+        $hnRequestedPages = [Collections.Generic.List[int]]::new()
+        $hnPageCount = 1; $hnFailedPage = -1
+        $null = & $Collector -Since $since -Until $until -Sources 'HN' -HNQuery 'fixture' -OutDir $dir -WarningAction SilentlyContinue
+        $sum = Get-Content -Raw (Join-Path $dir 'sample-summary.json') | ConvertFrom-Json
+        if ((@($sum.partialNotes) -join '|') -cne 'HN Broad page 1 failed: t|Reddit r/a page 0: 422' -or (@($sum.partial) -join ',') -cne 'HN Broad,Reddit') {
+            throw ($sum | ConvertTo-Json -Compress)
+        }
+        $true
+    } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }
 }
 Check 'Sources selects only the requested feeds, maps aliases, deduplicates, and rejects unknown or mixed input' {
     # Restore clean fixtures in case earlier checks mutated them

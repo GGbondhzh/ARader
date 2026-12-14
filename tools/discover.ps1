@@ -59,7 +59,37 @@ $start = $Since.ToUniversalTime()
 $end = $Until.ToUniversalTime()
 $snapshotSources = 'GitHub Trending', 'skills.sh Trending', 'Trendshift', 'Juejin'   # kept in page order, fetch-time stamps
 
+# Waits before each retry of a JSON feed request. The 2026-12-02..11 launchd log shows timeouts, "Connection refused"
+# (hn.algolia.com, arctic-shift) and arctic-shift 422 that a short retry (one at 1 s, or 4 s + 8 s) did not outlast.
+$feedRetryDelaySec = 5, 15, 30
+$feedHostDown = @{}   # host -> $true after it exhausted every retry; later requests try once until it answers again
+function Get-HttpStatus($ErrorRecord) {
+    # PowerShell 7 HttpResponseMessage and 5.1 HttpWebResponse both expose StatusCode; network errors and timeouts give 0.
+    $response = $ErrorRecord.Exception.Response
+    if ($response -and $response.PSObject.Properties['StatusCode']) { return [int] $response.StatusCode }
+    0
+}
 function Read-Feed([string] $Uri) {
+    # Retry only what can clear by itself (network error, timeout, 408, 422, 429, 5xx); a 400/404 is final.
+    $feedHost = ([uri] $Uri).Host
+    $delays = if ($feedHostDown[$feedHost]) { @() } else { @($feedRetryDelaySec) }
+    for ($try = 0; ; $try++) {
+        try {
+            $result = Read-FeedOnce $Uri
+            $feedHostDown.Remove($feedHost)
+            return $result
+        } catch {
+            $status = Get-HttpStatus $_
+            $transient = $status -eq 0 -or $status -in 408, 422, 429 -or $status -ge 500
+            if (!$transient -or $try -ge $delays.Count) {
+                if ($transient) { $feedHostDown[$feedHost] = $true }
+                throw
+            }
+            Start-Sleep -Seconds $delays[$try]
+        }
+    }
+}
+function Read-FeedOnce([string] $Uri) {
     # Windows PowerShell lacks HTTP retries and guesses a legacy encoding for JSON without a charset.
     if ($PSVersionTable.PSVersion.Major -eq 5) {
         $response = Invoke-WebRequest -Uri $Uri -TimeoutSec 15 -UseBasicParsing
@@ -294,7 +324,13 @@ foreach ($source in $selectedSources) {
             'HF Daily Papers' {
                 # This feed dates discovery by community submission, separately from publication.
                 for ($day = $end.UtcDateTime.Date; $day -ge $start.UtcDateTime.Date; $day = $day.AddDays(-1)) {
-                    try { $papers = Read-Feed "https://huggingface.co/api/daily_papers?date=$($day.ToString('yyyy-MM-dd'))" } catch { Write-Warning "$source $($day.ToString('yyyy-MM-dd')) failed: $($_.Exception.Message)"; $partFail++; continue }; $partOk++
+                    try { $papers = Read-Feed "https://huggingface.co/api/daily_papers?date=$($day.ToString('yyyy-MM-dd'))" } catch {
+                        # Before HF opens today's page it answers 400 for that date (2026-12-04/09/11 runs at 01-03 UTC; the
+                        # 12-10 run at 04:00 UTC got 15 papers). Anything submitted later is after Until and lands in the next window.
+                        if ($day -eq $end.UtcDateTime.Date -and (Get-HttpStatus $_) -eq 400) { continue }
+                        $msg = "$source $($day.ToString('yyyy-MM-dd')) failed: $($_.Exception.Message)"
+                        Write-Warning $msg; $partialNotes.Add($msg); $partFail++; continue
+                    }; $partOk++
                     foreach ($entry in $papers) {
                         $paper = $entry.paper
                         if (!$paper.submittedOnDailyAt -or !$paper.id) { continue }
@@ -316,7 +352,7 @@ foreach ($source in $selectedSources) {
                 foreach ($ep in $v2Endpoints) {
                     try { $topics = Read-Feed $ep } catch {
                         if (!$V2EXWide) { throw }
-                        Write-Warning "$source $ep failed: $($_.Exception.Message)"; $partFail++; continue
+                        $msg = "$source $ep failed: $($_.Exception.Message)"; Write-Warning $msg; $partialNotes.Add($msg); $partFail++; continue
                     }
                     $partOk++
                     foreach ($topic in $topics) {
@@ -335,7 +371,8 @@ foreach ($source in $selectedSources) {
                 for ($page = 0; $page -lt $pages -and $page -lt $HNPageBudget; $page++) {
                     try { $result = Read-Feed "$uri&page=$page" } catch {
                         $partFail++
-                        Write-Warning "$source page $page failed: $($_.Exception.Message)"
+                        $msg = "$source page $page failed: $($_.Exception.Message)"
+                        Write-Warning $msg; $partialNotes.Add($msg)
                         continue
                     }
                     $partOk++
@@ -447,7 +484,8 @@ foreach ($source in $selectedSources) {
                             $result = Read-Feed "$uri&page=$page"
                         } catch {
                             $partFail++
-                            Write-Warning "$source query '$q' page $page failed: $($_.Exception.Message)"
+                            $msg = "$source query '$q' page $page failed: $($_.Exception.Message)"
+                            Write-Warning $msg; $partialNotes.Add($msg)
                             continue
                         }
                         $partOk++
@@ -460,7 +498,8 @@ foreach ($source in $selectedSources) {
                     }
                     if ($pages -gt $HNPageBudget) {
                         $partFail++
-                        Write-Warning "$source query '$q' coverage is incomplete: page budget $HNPageBudget of $pages available pages."
+                        $msg = "$source query '$q' coverage is incomplete: page budget $HNPageBudget of $pages available pages."
+                        Write-Warning $msg; $partialNotes.Add($msg)
                     }
                 }
             }
@@ -482,13 +521,10 @@ foreach ($source in $selectedSources) {
                     for ($page = 0; $page -lt $maxPages; $page++) {
                         Start-Sleep -Seconds 1
                         $uri = "https://arctic-shift.photon-reddit.com/api/posts/search?subreddit=$sr&after=$($start.ToUnixTimeSeconds())&before=$before&limit=100&sort=desc&fields=id,title,selftext,url,created_utc,score,num_comments"
-                        # arctic-shift answers 422 now and then for a query that works seconds later (2026-12-08: r/AI_Agents
-                        # page 0, r/ClaudeAI page 4). Every daily since 12-02 was 'partial' and the sample cutoff never moved.
+                        # arctic-shift answers 422 now and then for a query that works later (2026-12-08: r/AI_Agents page 0,
+                        # r/ClaudeAI page 4; 12-10 r/LocalLLaMA page 0 still failed after 4 s + 8 s). Read-Feed retries it.
                         $posts = $null; $err = $null
-                        for ($try = 0; $try -lt 3; $try++) {
-                            if ($try) { Start-Sleep -Seconds (4 * $try) }
-                            try { $posts = @((Read-Feed $uri).data); $err = $null; break } catch { $err = $_.Exception.Message }
-                        }
+                        try { $posts = @((Read-Feed $uri).data) } catch { $err = $_.Exception.Message }
                         if ($err) { Write-Warning "$source r/$sr page $page failed: $err"; $partialNotes.Add("$source r/$sr page ${page}: $err"); $partFail++; break }; $partOk++
                         foreach ($p in $posts) { if ($p) { $mine.Add($p) } }
                         if ($posts.Count -lt 100) { break }
@@ -642,7 +678,7 @@ foreach ($source in $selectedSources) {
                 $ids = foreach ($q in $queries) {
                     $u = "https://www.youtube.com/results?search_query=$([uri]::EscapeDataString($q))&sp=$filter"
                     $found = @(yt-dlp $u --flat-playlist --playlist-end $per --print '%(id)s' 2>$null)
-                    if ($LASTEXITCODE -eq 0 -or $found.Count) { $searchOk++; $partOk++ } else { $partFail++; Write-Warning "$source search '$q' failed (yt-dlp exit $LASTEXITCODE)" }
+                    if ($LASTEXITCODE -eq 0 -or $found.Count) { $searchOk++; $partOk++ } else { $partFail++; $msg = "$source search '$q' failed (yt-dlp exit $LASTEXITCODE)"; Write-Warning $msg; $partialNotes.Add($msg) }
                     foreach ($id in $found) { if ($id -match '^[\w-]{11}$' -and $seen.Add($id)) { $id } }
                 }
                 if (!$searchOk) { $ErrorActionPreference = 'Stop'; throw 'every YouTube search failed' }
@@ -650,7 +686,9 @@ foreach ($source in $selectedSources) {
                     $urls = @($ids | ForEach-Object { "https://www.youtube.com/watch?v=$_" })
                     $sep = [char]31  # unit separator: channel names and titles can contain '|'
                     $lines = @(yt-dlp --skip-download --no-playlist --ignore-errors --print "%(timestamp)s$sep%(id)s$sep%(channel)s$sep%(title)s" @urls 2>$null)
-                    if ($LASTEXITCODE -ne 0 -or $lines.Count -lt $urls.Count) { $partFail++ }
+                    if ($LASTEXITCODE -ne 0 -or $lines.Count -lt $urls.Count) {
+                        $partFail++; $partialNotes.Add("$source metadata: $($lines.Count) of $($urls.Count) videos read (yt-dlp exit $LASTEXITCODE)")
+                    }
                     foreach ($line in $lines) {
                         $ts, $id, $ch, $title = $line -split $sep, 4
                         if ($ts -notmatch '^\d+$') { continue }
@@ -737,7 +775,13 @@ if ($OutDir) {
             $sumPartial = @(@(& $keep $oldSum.partial) + @($partialSources) | Select-Object -Unique)
             $sumFailed = @(@(& $keep $oldSum.failed) + @($failedSources) | Select-Object -Unique)
             # Notes start with the source name; keep those of sources this targeted run did not retry.
-            $sumNotes = @(@($oldSum.partialNotes | Where-Object { $n = [string]$_; $n -and !@($selectedSources | Where-Object { $n.StartsWith("$_ ") }).Count }) + @($partialNotes))
+            # Longest name wins so a 'HN Broad ...' note is not taken for HN's.
+            $allSourceNames = @($sourceMap.Values | Select-Object -Unique | Sort-Object Length -Descending)
+            $sumNotes = @(@($oldSum.partialNotes | Where-Object {
+                $n = [string]$_
+                $owner = @($allSourceNames | Where-Object { $n.StartsWith("$_ ") })[0]
+                $n -and !($owner -and $retried.Contains($owner))
+            }) + @($partialNotes))
             if ($oldSum.since) {
                 $oldSince = [DateTimeOffset]::Parse([string]$oldSum.since)
                 if ($oldSince -lt $sumSince) { $sumSince = $oldSince }
