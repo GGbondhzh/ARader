@@ -7,6 +7,9 @@ function Check($Name, [bool] $Ok) { "$(if ($Ok) { 'PASS' } else { $script:fail++
 function Add($h) { & $k -Root $root -Add $h }
 function Brief { (& $k -Root $root) -join "`n" }
 function Throws([scriptblock] $b) { try { $null = & $b; $false } catch { $true } }
+# Ledger rows live in ai-atlas leads/YYYY/MM.jsonl; new rows go to the shard of the run date.
+function Shard([string] $R) { Join-Path $R ('leads/{0:yyyy}/{0:MM}.jsonl' -f (Get-Date)) }
+function LedgerLines([string] $R) { @(Get-ChildItem (Join-Path $R 'leads') -Recurse -Filter *.jsonl -File | ForEach-Object { [IO.File]::ReadAllLines($_.FullName) }).Count }
 # Cross-process checks: Windows PowerShell 5.1 on Windows (also covers 5.1), a separate pwsh elsewhere (2026-12-02 Mac port).
 $child = if ($PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows) { 'powershell.exe' } else { 'pwsh' }
 $childArgs = if ($child -eq 'powershell.exe') { @('-NoProfile', '-InputFormat', 'None', '-ExecutionPolicy', 'Bypass') } else { @('-NoProfile', '-InputFormat', 'None') }
@@ -62,34 +65,35 @@ try {
     Check 'AddJson - reads JSON from stdin across processes' ($LASTEXITCODE -eq 0 -and ((& $k -Root $root -Find 'json-stdin.example') -join "`n") -match 'via pipe')
     $commaHits = (& $child @childArgs -File $k -Root $root -Find 'json-cross.example,json-stdin.example') -join "`n"
     Check 'Find splits comma-separated terms across a separate -File process' ($LASTEXITCODE -eq 0 -and $commaHits -match 'from-child' -and $commaHits -match 'via pipe')
-    New-Item -ItemType Directory -Force "$root/experiments/demo", "$root/runs" | Out-Null
+    New-Item -ItemType Directory -Force "$root/experiments/demo", "$root/daily/2026/11/29" | Out-Null
     Set-Content "$root/experiments/demo/RESULT.md" 'UniqueResultToken from experiment conclusion' -Encoding utf8
-    Set-Content "$root/runs/2026-11-29.md" ((1..20 | ForEach-Object { "UniqueResultToken run line $_" }) -join "`n") -Encoding utf8
+    Set-Content "$root/daily/2026/11/29/full.md" ((1..20 | ForEach-Object { "UniqueResultToken run line $_" }) -join "`n") -Encoding utf8
     $expHits = (& $k -Root $root -Find 'UniqueResultToken') -join "`n"
-    Check 'Find searches experiments/*/RESULT.md without being crowded out by runs/' ($expHits -match 'result\s+experiments[\\/]demo[\\/]RESULT\.md:1')
-    $beforeLines = @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count
+    Check 'Find searches experiments/*/RESULT.md without being crowded out by daily full.md' ($expHits -match 'result\s+experiments[\\/]demo[\\/]RESULT\.md:1')
+    $beforeLines = (LedgerLines $root)
     $dry = & $k -Root $root -AddJson '{"url":"https://dry.example/1","source":"Dry","status":"read","note":"dry"}' -DryRun
-    Check 'AddJson -DryRun validates without appending' ($dry.key -eq 'dry.example/1' -and @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count -eq $beforeLines)
+    Check 'AddJson -DryRun validates without appending' ($dry.key -eq 'dry.example/1' -and (LedgerLines $root) -eq $beforeLines)
     Check 'AddJson -DryRun still rejects invalid parked row' (Throws { & $k -Root $root -AddJson '{"url":"https://dry.example/2","source":"Dry","status":"parked","note":"no reopen"}' -DryRun })
     $null = & $k -Root $root -AddJson '{"url":"https://idem.example/1","source":"Idem","status":"read","note":"once"}' -Idempotent
-    $afterOnce = @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count
+    $afterOnce = (LedgerLines $root)
     $null = & $k -Root $root -AddJson '{"url":"https://idem.example/1","source":"Idem","status":"read","note":"once"}' -Idempotent
-    Check 'AddJson -Idempotent skips duplicate row on retry' (@([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count -eq $afterOnce)
+    Check 'AddJson -Idempotent skips duplicate row on retry' ((LedgerLines $root) -eq $afterOnce)
     $null = & $k -Root $root -AddJson '{"url":"https://idem-upd.example/1","source":"Idem","status":"parked","note":"same","reopen":"v1"}' -Idempotent
-    $afterV1 = @([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count
+    $afterV1 = (LedgerLines $root)
     $null = & $k -Root $root -AddJson '{"url":"https://idem-upd.example/1","source":"Idem","status":"parked","note":"same","reopen":"v2"}' -Idempotent
-    Check 'AddJson -Idempotent keeps legitimate update when reopen changes' (@([IO.File]::ReadAllLines("$root/ledger.jsonl")).Count -eq ($afterV1 + 1))
+    Check 'AddJson -Idempotent keeps legitimate update when reopen changes' ((LedgerLines $root) -eq ($afterV1 + 1))
     # Missing trailing newline in existing ledger must not corrupt JSONL when appending a new row:
     $noNlRoot = Join-Path ([IO.Path]::GetTempPath()) ("aaa-nonl-" + [guid]::NewGuid())
     New-Item -ItemType Directory $noNlRoot | Out-Null
     try {
-        [IO.File]::WriteAllText("$noNlRoot/ledger.jsonl", '{"date":"2026-11-29","key":"a.example/1","url":"https://a.example/1","source":"S","status":"read","note":"first"}')
+        $null = New-Item -ItemType Directory -Force (Split-Path (Shard $noNlRoot) -Parent)
+        [IO.File]::WriteAllText((Shard $noNlRoot), '{"date":"2026-11-29","key":"a.example/1","url":"https://a.example/1","source":"S","status":"read","note":"first"}')
         $null = & $k -Root $noNlRoot -AddJson '{"url":"https://a.example/2","source":"S","status":"read","note":"second"}'
         Check 'AddJson separates new row when existing ledger lacks trailing newline' (((& $k -Root $noNlRoot -Find 'second') -join "`n") -match 'second')
     } finally { Remove-Item -LiteralPath $noNlRoot -Recurse -Force -ErrorAction SilentlyContinue }
-    foreach ($i in 1..300) { [IO.File]::AppendAllText("$root/ledger.jsonl", (@{ date = '2026-01-01'; key = "o$i"; url = "https://o.example/$i"; source = "Old$i"; status = 'seen'; note = 'n' } | ConvertTo-Json -Compress) + "`n") }
+    foreach ($i in 1..300) { [IO.File]::AppendAllText((Shard $root), (@{ date = '2026-01-01'; key = "o$i"; url = "https://o.example/$i"; source = "Old$i"; status = 'seen'; note = 'n' } | ConvertTo-Json -Compress) + "`n") }
     Check 'brief stays under 60 lines with 300 old leads' (@(& $k -Root $root).Count -lt 60)
-    [IO.File]::AppendAllText("$root/ledger.jsonl", "broken`n")
+    [IO.File]::AppendAllText((Shard $root), "broken`n")
     Check 'corrupt ledger fails loudly' (Throws { & $k -Root $root })
 } finally { Remove-Item -LiteralPath $root -Recurse -Force }
 if ($script:fail) { throw "$script:fail failed" }

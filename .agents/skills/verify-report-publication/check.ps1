@@ -12,9 +12,11 @@ $source = Join-Path $repo 'tools/publish-report.ps1'
 $labName = 'scratch-report-publication-' + [guid]::NewGuid().ToString('N')
 $lab = Join-Path $experiment $labName
 $desktopName = [regex]::Unescape('AI \u6280\u672F\u65E5\u62A5.html')
-$archiveLabel = [regex]::Unescape('\u684C\u9762\u7559\u5B58')
 $date = '2026-11-27'
-$candidatePath = "reports/$date.html"
+# 2026-12-17 ai-radar: reports live in ai-atlas daily/YYYY/MM/DD/report.html; a displaced desktop copy returns to its own
+# day folder, or beside it as report-desktop-kept-<hash>.html when that folder already holds different bytes.
+function Get-DayPath([string] $IssueDate) { 'atlas/daily/' + $IssueDate.Replace('-', '/') }
+$candidatePath = "$(Get-DayPath $date)/report.html"
 $desktopPath = "desktop/$desktopName"
 
 function New-Report([string] $IssueDate, [string] $Revision) {
@@ -43,9 +45,9 @@ function Compare-FileSet([string] $Directory, [hashtable] $Expected) {
             "wrong bytes in $path"
         }
     }
-    foreach ($folder in 'reports', 'desktop') {
-        foreach ($file in [IO.Directory]::GetFiles((Join-Path $Directory $folder))) {
-            $path = "$folder/$([IO.Path]::GetFileName($file))"
+    foreach ($folder in 'atlas', 'desktop') {
+        foreach ($file in [IO.Directory]::GetFiles((Join-Path $Directory $folder), '*', [IO.SearchOption]::AllDirectories)) {
+            $path = $file.Substring($Directory.TrimEnd('\', '/').Length + 1).Replace('\', '/')
             if (!$Expected.ContainsKey($path)) { "unexpected file $path" }
         }
     }
@@ -65,8 +67,8 @@ try {
         }
         [byte[]] $previous = if ($relationship -eq 'identical') { $candidate } else { New-Report $oldDate 'previous desktop bytes' }
         [byte[]] $conflict = New-Report $oldDate 'different archived bytes'
-        $primaryPath = "reports/$oldDate.html"
-        $alternatePath = "reports/$oldDate-$archiveLabel-$(Get-Digest $previous).html"
+        $primaryPath = "$(Get-DayPath $oldDate)/report.html"
+        $alternatePath = "$(Get-DayPath $oldDate)/report-desktop-kept-$(Get-Digest $previous).html"
         $primarySlots = switch ($relationship) {
             'empty-desktop' { 'absent' }
             'same-date-revision' { 'conflicting-bytes' }
@@ -79,11 +81,12 @@ try {
             foreach ($alternate in $alternateSlots) {
                 $caseCount++
                 $case = Join-Path $lab "case-$caseCount"
-                foreach ($folder in 'tools', 'reports', 'desktop') {
+                foreach ($folder in 'tools', 'atlas', 'desktop') {
                     [void] [IO.Directory]::CreateDirectory((Join-Path $case $folder))
                 }
                 $publisher = Join-Path $case 'tools/publish-report.ps1'
                 [IO.File]::Copy($source, $publisher)
+                [IO.File]::Copy((Join-Path $repo 'tools/atlas.ps1'), (Join-Path $case 'tools/atlas.ps1'))
                 if ($BreakArchiveCheck) {
                     $guard = 'if ((Get-Sha256 $archive) -ne $oldHash) { throw ''Archive verification failed.'' }'
                     $code = [IO.File]::ReadAllText($publisher)
@@ -102,6 +105,7 @@ try {
                     $initial[$alternatePath] = if ($alternate -eq 'previous-bytes') { $previous } else { $conflict }
                 }
                 foreach ($path in $initial.Keys) {
+                    [void] [IO.Directory]::CreateDirectory((Split-Path (Join-Path $case $path) -Parent))
                     [IO.File]::WriteAllBytes((Join-Path $case $path), $initial[$path])
                 }
 
@@ -122,7 +126,7 @@ try {
                 foreach ($attempt in 1, 2) {
                     $errorMessage = $null
                     $result = $null
-                    try { $result = & $publisher -Date $date -DesktopPath (Join-Path $case 'desktop') }
+                    try { $result = & $publisher -Date $date -DesktopPath (Join-Path $case 'desktop') -Atlas (Join-Path $case 'atlas') }
                     catch { $errorMessage = $_.Exception.Message }
                     $problems = @(Compare-FileSet $case $expected)
                     if ($errorMessage -cne $expectedError) {

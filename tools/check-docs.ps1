@@ -7,7 +7,7 @@ param([string] $Root)
 $ErrorActionPreference = 'Stop'
 if (!$Root) { $Root = Split-Path $PSScriptRoot -Parent }
 $problems = @()
-$docs = @('AGENTS.md', 'USER.md', 'README.md','NEXT.md', 'METHOD.md', 'CATALOG.md', 'SOURCES.md', 'DEPENDENCIES.md' |
+$docs = @('AGENTS.md', 'README.md', 'NEXT.md', 'METHOD.md', 'MAINTAINING.md', 'CHANGELOG.md' |
     ForEach-Object { Join-Path $Root $_ } | Where-Object { Test-Path -LiteralPath $_ })
 $docsDir = Join-Path $Root 'docs'
 if (Test-Path -LiteralPath $docsDir) {

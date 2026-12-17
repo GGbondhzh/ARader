@@ -1,5 +1,6 @@
 # Runs on Windows PowerShell 5.1 and 7 (keep ASCII): the Codex write sandbox could not start pwsh.
-# What is known, what is pending, where to look next. Data: ledger.jsonl (append-only, last row per key wins).
+# What is known, what is pending, where to look next. Data: ai-atlas leads/YYYY/MM.jsonl (append-only, last row per key wins).
+#   -Root is the ai-atlas folder (default: tools/atlas.ps1 Get-AtlasRoot).
 #   ./tools/knowledge.ps1                          brief for the start of a run
 #   ./tools/knowledge.ps1 -Find video,render       ledger + notes + local skills
 #   ./tools/knowledge.ps1 -Plan 10                 split a review budget over sources
@@ -17,17 +18,19 @@ param(
     [datetime] $Today = (Get-Date)
 )
 $ErrorActionPreference = 'Stop'
-if (!$Root) { $Root = Split-Path $PSScriptRoot -Parent }   # 5.1 -File leaves it empty in param()
-$file = Join-Path $Root 'ledger.jsonl'
+. (Join-Path $PSScriptRoot 'atlas.ps1')
+$Root = Get-AtlasRoot $Root   # 5.1 -File leaves it empty in param()
+$file = Get-AtlasLedgerShard $Root $Today   # new rows go to the shard of the run date
 $statuses = 'seen', 'read', 'tried', 'adopted', 'parked', 'rejected', 'blocked'
 
 . (Join-Path $PSScriptRoot 'lead-key.ps1')   # Get-LeadKey
 
 $n = 0
-$rows = @(if (Test-Path -LiteralPath $file) {
-    foreach ($line in [IO.File]::ReadAllLines($file)) {
+$rows = @(foreach ($shard in Get-AtlasLedgerFiles $Root) {
+    $n = 0
+    foreach ($line in [IO.File]::ReadAllLines($shard)) {
         $n++
-        if ($line.Trim()) { try { $line | ConvertFrom-Json } catch { throw "ledger.jsonl line $n is not valid JSON" } }
+        if ($line.Trim()) { try { $line | ConvertFrom-Json } catch { throw "$shard line $n is not valid JSON" } }
     }
 })
 $latest = [ordered]@{}
@@ -107,7 +110,7 @@ switch ($PSCmdlet.ParameterSetName) {
             if (!$viaKey) { $viaKey = $latest[$key].via }
         }
         if (!$source) { throw 'source or via required.' }
-        $row = [ordered]@{ date = $Today.ToString('yyyy-MM-dd'); key = $key; url = $Add.url; source = $source; via = $viaKey
+        $row = [ordered]@{ id = (Get-AtlasLeadId $key); date = $Today.ToString('yyyy-MM-dd'); key = $key; url = $Add.url; source = $source; via = $viaKey
             status = $Add.status; changed = $Add.changed; note = $Add.note; reopen = $Add.reopen; due = $Add.due; method = $Add.method }
         $out = [ordered]@{}
         foreach ($k in $row.Keys) { if ($row[$k]) { $out[$k] = $row[$k] } }
@@ -127,6 +130,7 @@ switch ($PSCmdlet.ParameterSetName) {
             if ($isDup) { return [pscustomobject] $out }
         }
         if (!$DryRun) {
+            $null = New-Item -ItemType Directory -Force (Split-Path $file -Parent)
             $prefix = ''
             if (Test-Path -LiteralPath $file -PathType Leaf) {
                 $fi = Get-Item -LiteralPath $file
@@ -169,30 +173,25 @@ switch ($PSCmdlet.ParameterSetName) {
         $latest.Values | Where-Object { "$($_.key) $($_.source) $($_.note) $($_.reopen) $($_.changed)" -match $pattern } |
             ForEach-Object { "ledger  [$($_.status)] $($_.key) | $($_.note)" + $(if ($_.reopen) { " | reopen: $($_.reopen)" }) }
         $expRoot = Join-Path $Root 'experiments'
+        # Cards (L2) first, then full results (L3): a hit in a card is usually enough to answer.
         $results = @(if (Test-Path -LiteralPath $expRoot -PathType Container) {
-            Get-ChildItem -LiteralPath $expRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name |
-                ForEach-Object { Join-Path $_.FullName 'RESULT.md' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+            Get-ChildItem -LiteralPath $expRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+                foreach ($f in 'CARD.md', 'RESULT.md') { $p = Join-Path $_.FullName $f; if (Test-Path -LiteralPath $p -PathType Leaf) { $p } } }
         })
         if ($results) {
             Select-String -LiteralPath $results -Pattern $pattern -Encoding UTF8 | Select-Object -First 15 | ForEach-Object {
                 $t = $_.Line.Trim(); if ($t.Length -gt 140) { $t = $t.Substring(0, 140) + '...' }
                 "result  $($_.Path.Substring($rootPrefix)):$($_.LineNumber) $t" }
         }
-        $docs = @('CATALOG.md', 'SOURCES.md', 'DEPENDENCIES.md', 'NEXT.md' | ForEach-Object { Join-Path $Root $_ }) +
-            @(Get-ChildItem (Join-Path $Root 'runs') -Filter *.md -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object FullName)
+        $docs = @(foreach ($d in 'topics', 'capabilities', 'sources') {
+                $p = Join-Path $Root $d
+                if (Test-Path -LiteralPath $p) { Get-ChildItem -LiteralPath $p -Filter *.md -File | Where-Object Name -ne 'INDEX.md' | Sort-Object Name | ForEach-Object FullName } }) +
+            @(Get-ChildItem (Join-Path $Root 'daily') -Filter 'full.md' -Recurse -File -ErrorAction SilentlyContinue | Sort-Object FullName -Descending | ForEach-Object FullName)
         $docs = @($docs | Where-Object { Test-Path -LiteralPath $_ })
         if ($docs) {
             Select-String -LiteralPath $docs -Pattern $pattern -Encoding UTF8 | Select-Object -First 15 | ForEach-Object {
                 $t = $_.Line.Trim(); if ($t.Length -gt 140) { $t = $t.Substring(0, 140) + '...' }
                 "note    $($_.Path.Substring($rootPrefix)):$($_.LineNumber) $t" }
-        }
-        $inventory = Join-Path $Root 'tools/inventory.ps1'
-        if (Test-Path -LiteralPath $inventory) {
-            try {
-                & $inventory -Query $findTerms | ForEach-Object { "skill   $($_.Name) ($($_.Scope), $($_.ExpectedFor))" } | Sort-Object -Unique
-            } catch {
-                Write-Warning "inventory search unavailable: $($_.Exception.Message)"
-            }
         }
     }
     'Brief' {

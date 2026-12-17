@@ -1,13 +1,13 @@
 # Merge, deduplicate, and rank per-source shards (discover-*.json from discover.ps1 -OutDir) into one scored list.
-#   ./tools/merge-leads.ps1 -Dir runs/2026-11-27            # writes merged.json there and returns rows
+#   ./tools/merge-leads.ps1 -Dir <ai-atlas>/daily/2026/11/27/raw   # writes merged.json there and returns rows
 # One row per upstream (shared Project or Url keys); the newest sighting wins, all sources are kept.
-# Known = any identity key is in ledger.jsonl. Order: new before known, then Score (below), then newest.
+# Known = any identity key is in the ledger (-Ledger: a .jsonl file or a folder of shards; default ai-atlas leads/). Order: new before known, then Score (below), then newest.
 # Score favours author-original links and first-hand titles. 2026-11-27 blind test on 250 HN stories, 12-item budget,
 # two judges who opened the pages: Score 15/15 points vs newest 10/11 vs HN points 9/8
 # (experiments/rank-signal). Runs on PowerShell 5.1 and 7.
 # Feedback adds source adjustments (sum capped at +/-3), or -10 for an unwanted identity.
 # 2026-11-29 personal agent: inspired by Linger Dreaming, using only explicit report feedback to steer ranking.
-# Pass -Feedback '' to disable it.
+# Pass -Feedback '' to disable it; default ai-atlas state/feedback.jsonl.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Dir,
@@ -16,12 +16,15 @@ param(
     # off-topic Show HN repos (budget apps, games) filling the top 12. Expanded 2026-11-29 after blind A/B on 4 shard
     # sets (Claude 7:3, Codex 8:3, 0 false positives across 354 leads). Keep ASCII (\uXXXX for Chinese).
     [string] $Topic = '(?i)(?<![a-z0-9])(ai|llms?|gpt|chatgpt|openai|anthropic|deepseek|agents?|agentic|claude|codex|copilot|cursor|windsurf|antigravity|agy|kiro|mcp|skills?|prompts?|rag|tokens?|inference|models?|gemini|qwen\d*(?:vl|coder|math|omni)?|llama\d*|whisper|ollama|vibe[- ]?cod\w*|coding assistant|opencode|mistral|(?:claude[- ]?)?(?:opus|sonnet|haiku)[- ]?\d|claude[- ]?(?:opus|sonnet|haiku)|kimi|diffusion|(?-i:LoRA)|lora[- ]?(?:train\w*|adapter\w*|fine[- ]?tun\w*)|comfyui|flux(?:\.\d+|\d+|[- ]?(?:\d+|dev|schnell|pro|kontext|klein))|krea|image[- ]?(?:gen\w*|edit\w*)|video[- ]?gen\w*|fine[- ]?tun\w*|quantiz\w*|gguf|vllm|sglang|evals?)(?![a-z0-9])|\u6A21\u578B|\u667A\u80FD\u4F53|\u63D0\u793A\u8BCD|\u7F16\u7A0B|\u6587\u751F\u56FE|\u56FE\u751F\u56FE|\u751F\u56FE(?:\u6A21\u578B|\u5DE5\u5177)|\u89C6\u9891\u751F\u6210',   # Chinese terms escaped: 5.1 reads BOM-less files as ANSI
-    [string] $Feedback = (Join-Path $PSScriptRoot '../feedback.jsonl')
+    [string] $Feedback
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lead-key.ps1')
 . (Join-Path $PSScriptRoot 'feedback-state.ps1')
-if (!$Ledger) { $Ledger = Join-Path (Split-Path $PSScriptRoot -Parent) 'ledger.jsonl' }
+. (Join-Path $PSScriptRoot 'atlas.ps1')
+if (!$Ledger -or !$PSBoundParameters.ContainsKey('Feedback')) { $atlas = Get-AtlasRoot }
+if (!$Ledger) { $Ledger = Join-Path $atlas 'leads' }
+if (!$PSBoundParameters.ContainsKey('Feedback')) { $Feedback = Join-Path $atlas 'state/feedback.jsonl' }
 # [IO.File] resolves relative paths against the process directory, not the PowerShell location: make both absolute.
 $Dir = (Resolve-Path -LiteralPath $Dir).Path
 if (Test-Path -LiteralPath $Ledger) { $Ledger = (Resolve-Path -LiteralPath $Ledger).Path }
@@ -103,8 +106,10 @@ function Get-OriginalScore([string] $Title, [string] $Link) {
 }
 
 $known = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)   # keys are case-sensitive (YouTube ids)
-if (Test-Path -LiteralPath $Ledger) {
-    foreach ($line in [IO.File]::ReadAllLines($Ledger)) {
+$ledgerFiles = if (Test-Path -LiteralPath $Ledger -PathType Container) { @(Get-ChildItem -LiteralPath $Ledger -Recurse -File -Filter '*.jsonl' | ForEach-Object FullName) }
+    elseif (Test-Path -LiteralPath $Ledger -PathType Leaf) { @($Ledger) } else { @() }
+foreach ($ledgerFile in $ledgerFiles) {
+    foreach ($line in [IO.File]::ReadAllLines($ledgerFile)) {
         if (!$line.Trim()) { continue }
         $r = $line | ConvertFrom-Json
         if ($r.key) { [void] $known.Add([string] $r.key) }

@@ -6,8 +6,7 @@ function Check($Name, [bool] $Ok) { "$(if ($Ok) { 'PASS' } else { $script:fail++
 function Reset-Copy {
     if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force }
     $null = New-Item -ItemType Directory $root
-    Copy-Item (Join-Path $repo '*.md'), (Join-Path $repo '*.jsonl') $root
-    foreach ($d in 'runs', 'reports') { Copy-Item (Join-Path $repo $d) $root -Recurse }
+    Copy-Item (Join-Path $repo '*.md') $root
     # tools/: only files Git knows (tracked + untracked-not-ignored). A recursive copy pulled ignored model caches
     # (tools/image 139 GB on the Windows box) into %TEMP% on every Reset-Copy (2026-12-08).
     foreach ($f in @(git -C $repo ls-files --cached --others --exclude-standard -- 'tools')) {
@@ -45,16 +44,16 @@ function Edit($File, $Old, $New) {
 }
 try {
     Reset-Copy; Check 'current docs are clean' ((Run) -eq 'docs match the repository')
-    Reset-Copy; Edit AGENTS.md '(SOURCES.md)' '(SOURCE.md)'; Check 'broken link found' ((Run) -match 'missing link target SOURCE.md')
+    Reset-Copy; Edit AGENTS.md '(NEXT.md)' '(NEX.md)'; Check 'broken link found' ((Run) -match 'missing link target NEX.md')
     Reset-Copy; Remove-Item "$root/tools/discover.ps1"; Check 'removed script found' ((Run) -match 'missing script tools/discover.ps1')
-    Reset-Copy; Edit AGENTS.md 'inventory.ps1 -Query' 'inventory.ps1 -Search'; Check 'renamed parameter found' ((Run) -match 'no parameter -Search')
+    Reset-Copy; Edit AGENTS.md 'run-daily.ps1 -Stage sample' 'run-daily.ps1 -Phase sample'; Check 'renamed parameter found' ((Run) -match 'no parameter -Phase')
     if ($PSVersionTable.PSVersion.Major -lt 6 -or $IsWindows) {   # program paths are Windows-only, skipped elsewhere
         Reset-Copy; Edit DEPENDENCIES.md 'pwsh.exe' 'gone-pwsh.exe'; Check 'missing program found' ((Run) -match 'program not found')
     }
-    Reset-Copy; Add-Content -LiteralPath "$root/USER.md" -Value ('x' * 1600) -Encoding UTF8; Check 'oversized USER.md found' ((Run) -match 'USER.md has \d+ characters')
+    Reset-Copy; Add-Content -LiteralPath "$root/AGENTS.md" -Value ('x' * 4300) -Encoding UTF8; Check 'oversized AGENTS.md found' ((Run) -match 'AGENTS.md has \d+ characters')
     Reset-Copy; [IO.File]::WriteAllText("$root/tools/bad-ascii.ps1", "# test`nWrite-Output 'hi' # $([char]0x4E2D)", [Text.Encoding]::UTF8); Check 'non-ASCII in 5.1 script found' ((Run) -match 'tools/bad-ascii.ps1 contains non-ASCII')
     Reset-Copy; [IO.File]::WriteAllText("$root/tools/bad-quote.ps1", "#Requires -Version 7`nWrite-Output $([char]0x201C)hi$([char]0x201D)", [Text.Encoding]::UTF8); Check 'curly quote in ps1 found' ((Run) -match 'tools/bad-quote.ps1 contains curly quote')
-    Reset-Copy; Edit AGENTS.md '@USER.md' '@/Users/someone/AAA/USER.md'; Check 'absolute @import found' ((Run) -match 'AGENTS.md:\d+ absolute @import')
-    Reset-Copy; Edit docs/skills-lifecycle.md '../CATALOG.md' '../MISSING.md'; Check 'broken link in docs/ found' ((Run) -match 'docs/skills-lifecycle.md:\d+ missing link target')
+    Reset-Copy; Add-Content -LiteralPath "$root/AGENTS.md" -Value '@/Users/someone/ai-radar/NEXT.md' -Encoding UTF8; Check 'absolute @import found' ((Run) -match 'AGENTS.md:\d+ absolute @import')
+    Reset-Copy; Add-Content -LiteralPath "$root/docs/daily-report.md" -Value '[x](../MISSING.md)' -Encoding UTF8; Check 'broken link in docs/ found' ((Run) -match 'docs/daily-report.md:\d+ missing link target')
 } finally { if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force } }
 if ($script:fail) { throw "$script:fail failed" }

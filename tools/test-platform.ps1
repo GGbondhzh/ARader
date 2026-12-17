@@ -36,22 +36,7 @@ try {
         Remove-Item -LiteralPath $lab -Recurse -Force
     }
 
-    $env:AAA_PLATFORM = 'mac'
-    # In-process: 5.1 mangles embedded quotes when it hands arguments to a child process.
-    $n = (& (Join-Path $PSScriptRoot 'notify.ps1') -Title 'Say "hi"' -Message 'a\b' -Link '/tmp/x.html' -DryRun | Out-String).Trim()
-    Check 'mac notify builds an osascript line with quotes escaped' ($n -eq 'display notification "a\\b (/tmp/x.html)" with title "Say \"hi\""')
-
-    if ($PSVersionTable.PSVersion.Major -ge 7) {
-        $out = @(& (Join-Path $PSScriptRoot 'schedule.ps1') -Install -DryRun)
-        $xmlText = [string] ($out | Where-Object { $_ -is [string] } | Select-Object -First 1)
-        $meta = $out | Where-Object { $_ -isnot [string] } | Select-Object -First 1
-        Check 'mac schedule label' ($meta.Label -eq 'com.aaa.heartbeat')
-        $doc = [xml] $xmlText
-        $keys = @($doc.plist.dict.key)
-        Check 'mac plist parses and has the launchd keys' ((@('Label', 'ProgramArguments', 'StartInterval', 'RunAtLoad', 'EnvironmentVariables') | Where-Object { $keys -notcontains $_ }).Count -eq 0)
-        Check 'mac plist ticks every 30 min' ($xmlText -match '<key>StartInterval</key><integer>1800</integer>')
-        Check 'mac plist runs heartbeat.ps1' ($xmlText -match 'heartbeat\.ps1</string>')
-    } else { 'skip mac schedule dry-run on 5.1 (a Mac never runs 5.1)' }
+    # notify.ps1 and schedule.ps1 (heartbeat) stayed in the AAA archive on 2026-12-17; their checks went with them.
 } finally { $env:AAA_PLATFORM = $saved }
 
 if ($fail) { "$fail failed"; exit 1 } else { 'all passed' }

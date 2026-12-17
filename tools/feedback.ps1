@@ -7,12 +7,15 @@ param(
     [Parameter(Mandatory, ParameterSetName = 'Append')] [ValidateSet('useful', 'unwanted')] [string] $Verdict,
     [Parameter(ParameterSetName = 'Append')] [AllowEmptyCollection()] [string[]] $Source,
     [Parameter(ParameterSetName = 'Append')] [string] $Note = '',
-    [Parameter(ParameterSetName = 'Append')] [string] $Runs = (Join-Path $PSScriptRoot '../runs'),
+    [Parameter(ParameterSetName = 'Append')] [string] $Runs,   # default ai-atlas daily/ (searched for */raw/merged.json)
     [Parameter(ParameterSetName = 'Append')] [string] $Date,
     [Parameter(Mandatory, ParameterSetName = 'Summary')] [switch] $Summary,
-    [string] $Path = (Join-Path $PSScriptRoot '../feedback.jsonl')
+    [string] $Path   # default ai-atlas state/feedback.jsonl
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'atlas.ps1')
+if (!$Path) { $Path = Join-Path (Get-AtlasRoot) 'state/feedback.jsonl' }
+if ($PSCmdlet.ParameterSetName -eq 'Append' -and !$Runs -and !$PSBoundParameters.ContainsKey('Source')) { $Runs = Join-Path (Get-AtlasRoot) 'daily' }
 . (Join-Path $PSScriptRoot 'feedback-state.ps1')
 
 if ($Summary) {
@@ -32,9 +35,8 @@ if (!$PSBoundParameters.ContainsKey('Date')) {
 if (!$PSBoundParameters.ContainsKey('Source')) {
     $Source = @()
     if (Test-Path -LiteralPath $Runs -PathType Container) {
-        $files = Get-ChildItem -LiteralPath $Runs -Directory | ForEach-Object {
-            Get-Item -LiteralPath (Join-Path $_.FullName 'merged.json') -ErrorAction SilentlyContinue
-        }
+        # Old layout: <runs>/<date>/merged.json. ai-atlas: daily/YYYY/MM/DD/raw/merged.json.
+        $files = Get-ChildItem -LiteralPath $Runs -Recurse -File -Filter 'merged.json' -ErrorAction SilentlyContinue
         foreach ($file in ($files | Sort-Object LastWriteTimeUtc -Descending)) {
             $merged = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8) | ConvertFrom-Json
             $lead = $merged.leads | Where-Object { $_.Key -ceq $key } | Select-Object -First 1

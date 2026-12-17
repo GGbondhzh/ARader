@@ -1,15 +1,18 @@
-# Publish the dated project copy to the Windows desktop. Run with PowerShell 7.
+# Publish ai-atlas daily/YYYY/MM/DD/report.html to the desktop as the current issue. Run with PowerShell 7.
+#   ./tools/publish-report.ps1 [-Date yyyy-MM-dd] [-Atlas <ai-atlas dir>] [-DesktopPath <dir>]
 [CmdletBinding()]
 param(
     [string] $Date = ([TimeZoneInfo]::ConvertTimeBySystemTimeZoneId(
         [DateTimeOffset]::UtcNow, 'AUS Eastern Standard Time').ToString('yyyy-MM-dd')),
-    [string] $DesktopPath = [Environment]::GetFolderPath('DesktopDirectory')
+    [string] $DesktopPath = [Environment]::GetFolderPath('DesktopDirectory'),
+    [string] $Atlas
 )
 
 $ErrorActionPreference = 'Stop'
 $issue = [datetime]::ParseExact($Date, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)  # DateOnly needs .NET 6; keep 5.1 working
-$reports = Join-Path (Split-Path $PSScriptRoot -Parent) 'reports'
-$source = Join-Path $reports "$Date.html"
+. (Join-Path $PSScriptRoot 'atlas.ps1')
+$Atlas = Get-AtlasRoot $Atlas
+$source = Join-Path (Get-AtlasDayDir $Atlas $Date) 'report.html'
 $desktop = (Get-Item -LiteralPath $DesktopPath).FullName
 $latest = Join-Path $desktop ([regex]::Unescape('AI \u6280\u672F\u65E5\u62A5.html'))
 $marker = '<meta name="aaa-daily-report" content="(\d{4}-\d{2}-\d{2})">'
@@ -136,9 +139,11 @@ try {
         if ($oldDate -gt $Date) { throw 'A newer issue is already on the desktop.' }
         $oldHash = (Get-Sha256 $latest)
         if ($oldHash -eq (Get-Sha256 $temp)) { return $latest }
-        $archive = Join-Path $reports "$oldDate.html"
+        # The displaced desktop copy goes back to its own day folder; a different copy already there is kept beside it.
+        $oldDir = [IO.Directory]::CreateDirectory((Get-AtlasDayDir $Atlas $oldDate)).FullName
+        $archive = Join-Path $oldDir 'report.html'
         if ([IO.File]::Exists($archive) -and (Get-Sha256 $archive) -ne $oldHash) {
-            $archive = Join-Path $reports ("$oldDate-" + [regex]::Unescape('\u684C\u9762\u7559\u5B58') + "-$oldHash.html")
+            $archive = Join-Path $oldDir "report-desktop-kept-$oldHash.html"
         }
         if (![IO.File]::Exists($archive)) { [IO.File]::Copy($latest, $archive) }
         if ((Get-Sha256 $archive) -ne $oldHash) { throw 'Archive verification failed.' }

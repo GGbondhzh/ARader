@@ -1,8 +1,8 @@
 # Semantic batch triage over merged.json (collect broadly first, evaluate later). Keep ASCII.
-#   ./tools/triage-leads.ps1 -Dir runs/2026-12-04
-#   ./tools/triage-leads.ps1 -Dir runs/2026-12-04 -RuleFallback
-#   ./tools/triage-leads.ps1 -Dir runs/2026-12-04 -TriageFixture fixture.json
-#   ./tools/triage-leads.ps1 -Dir runs/2026-12-04 -Agent strata   # local model on the GPU node (tools/gpu.ps1)
+#   ./tools/triage-leads.ps1 -Dir <ai-atlas>/daily/2026/12/04/raw
+#   ./tools/triage-leads.ps1 -Dir <ai-atlas>/daily/2026/12/04/raw -RuleFallback
+#   ./tools/triage-leads.ps1 -Dir <ai-atlas>/daily/2026/12/04/raw -TriageFixture fixture.json
+#   ./tools/triage-leads.ps1 -Dir <ai-atlas>/daily/2026/12/04/raw -Agent strata   # local model on the GPU node (tools/gpu.ps1)
 # LLM batch path requires PowerShell 7; on Windows PowerShell 5.1 (or when no agent quota is usable, or -RuleFallback
 # is passed), this script automatically runs deterministic rule-based track caps so it never fails on 5.1 or low quota.
 # Writes <Dir>/triaged.json atomically with mergedUtc, mode, top shortlist, crossSourceEntities, and suspiciousInstructions.

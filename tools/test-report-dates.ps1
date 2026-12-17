@@ -3,8 +3,7 @@
 param()
 
 $ErrorActionPreference = 'Stop'
-$repo = Split-Path $PSScriptRoot -Parent
-$fixture = [IO.File]::ReadAllText((Join-Path $repo 'reports/2026-11-24.html'))
+$fixture = [IO.File]::ReadAllText((Join-Path $PSScriptRoot 'fixtures/report-2026-11-24.html'))
 $sample = $fixture.Replace('2026-11-24', '2026-11-25').Replace([regex]::Unescape('11 \u6708 24 \u65E5'), [regex]::Unescape('11 \u6708 25 \u65E5'))
 $cases = [ordered]@{
     valid = @{ Html = $sample; ExpectReason = '' }
@@ -29,10 +28,12 @@ $cases = [ordered]@{
     dataVideoAllowed = @{ Html = $sample.Replace('</main>', '<video controls src="data:video/mp4;base64,AAAA"></video></main>'); ExpectReason = '' }
 }
 $lab = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('aaa-date-check-' + [guid]::NewGuid().ToString('N')))).FullName  # CreateTempSubdirectory needs .NET 7; 5.1 runs on .NET Framework
-$reports = [IO.Directory]::CreateDirectory((Join-Path $lab 'reports')).FullName
+$atlas = [IO.Directory]::CreateDirectory((Join-Path $lab 'atlas')).FullName
+$reports = [IO.Directory]::CreateDirectory((Join-Path $atlas 'daily/2026/11/25')).FullName
 $toolsDir = [IO.Directory]::CreateDirectory((Join-Path $lab 'tools')).FullName
 $publisher = Join-Path $toolsDir 'publish-report.ps1'
 [IO.File]::Copy((Join-Path $PSScriptRoot 'publish-report.ps1'), $publisher)
+[IO.File]::Copy((Join-Path $PSScriptRoot 'atlas.ps1'), (Join-Path $toolsDir 'atlas.ps1'))
 $failures = @()
 foreach ($case in $cases.GetEnumerator()) {
     $html = $case.Value.Html
@@ -42,9 +43,9 @@ foreach ($case in $cases.GetEnumerator()) {
     $desktop = [IO.Directory]::CreateDirectory((Join-Path $lab $case.Key)).FullName
     $latest = Join-Path $desktop ([regex]::Unescape('AI \u6280\u672F\u65E5\u62A5.html'))
     [IO.File]::WriteAllText($latest, $fixture)
-    [IO.File]::WriteAllText((Join-Path $reports '2026-11-25.html'), $html)
+    [IO.File]::WriteAllText((Join-Path $reports 'report.html'), $html)
     $published = $true; $why = ''
-    try { $null = & $publisher -Date '2026-11-25' -DesktopPath $desktop }
+    try { $null = & $publisher -Date '2026-11-25' -DesktopPath $desktop -Atlas $atlas }
     catch { $published = $false; $why = $_.Exception.Message; Write-Verbose $why }
     $expected = if ($valid) { $html } else { $fixture }
     # A rejected case must be refused by the expected guard itself, not by an unrelated error (2026-11-27: on 5.1 a missing
@@ -54,4 +55,6 @@ foreach ($case in $cases.GetEnumerator()) {
     [pscustomobject]@{ Case = $case.Key; Published = $published; Passed = $passed; Reason = $why }
     if (!$passed) { $failures += "$($case.Key) [$why]" }
 }
+$kept = Join-Path $atlas 'daily/2026/11/24/report.html'
+if (![IO.File]::Exists($kept) -or [IO.File]::ReadAllText($kept) -cne $fixture) { $failures += 'displaced desktop issue not archived to daily/2026/11/24/report.html' }
 if ($failures.Count) { throw "Unexpected publication outcome: $($failures -join ', ')" }

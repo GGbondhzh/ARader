@@ -1,18 +1,23 @@
-# Agent 技术观察站
+# ai-radar
 
-每天从技术人员的实践、项目更新和研究中发现能在本机用起来的方法。这个仓库保存三类值得留下的东西：能重做的实验、做过取舍的理由、下一位 agent 可以直接接手的任务。
+每天从 HN、Reddit、V2EX、掘金、GitHub Trending、Hugging Face、YouTube、RSS（含 AIHOT）等来源采集 AI / agent 技术动态，去重、打分、用低档模型粗分，交给 agent 写中文日报。
 
-| 想了解什么 | 从哪里开始 |
+结果写进公开知识仓库 [ai-atlas](https://github.com/zihaohe1206-cloud/ai-atlas)（分层索引，agent 逐层读）。本仓库只放代码。
+
+```sh
+git clone https://github.com/zihaohe1206-cloud/ai-radar
+git clone https://github.com/zihaohe1206-cloud/ai-atlas     # 放在同一个父目录，或设 AI_ATLAS
+pwsh -NoProfile -File ai-radar/tools/run-daily.ps1 -Stage sample
+# agent 按打印的任务写日报和当天卡片
+pwsh -NoProfile -File ai-radar/tools/run-daily.ps1 -Stage finish
+```
+
+| 想做什么 | 看哪里 |
 | --- | --- |
-| 今天有什么值得改变的 AI 用法 | 系统桌面“AI 技术日报.html”；[往期与当期存档](reports/) |
-| 现在值得试什么，已经有什么 | [能力与推荐](CATALOG.md) |
-| 下次运行先做什么 | [交接队列](NEXT.md) |
-| 为什么做出某个决定 | [每日实测记录](runs/) |
-| 依赖装了什么、怎么恢复 | [依赖登记](DEPENDENCIES.md) |
-| 去哪里找新方法 | [来源笔记](SOURCES.md) |
-| 怎样搜索、试跑和换方法 | [决策方法](METHOD.md)；线索账本 `ledger.jsonl` |
-| 如何接手或改造项目 | [Agent 工作说明](AGENTS.md) |
-| agent 记得的关于我的事 | [用户档案](USER.md) |
-| 我不在时让 agent 做一件事 | 在 [收件箱](inbox.md) 加一行 `- [ ] …`；心跳每 30 分钟取一条（`tools/heartbeat.ps1`） |
+| 让 agent 接手 | [AGENTS.md](AGENTS.md) |
+| 加来源、改排序、修采集 | [MAINTAINING.md](MAINTAINING.md) |
+| 搜索与判断的规则 | [METHOD.md](METHOD.md) |
+| 下一步做什么 | [NEXT.md](NEXT.md) |
+| 日报怎么写 | [docs/daily-report.md](docs/daily-report.md) |
 
-在此目录启动任意能读写文件和浏览网页的 agent，让它“按 AGENTS.md 跑一轮”即可接手。它也是一个 personal agent：注册计划任务（`tools/schedule.ps1 -Install`）后，每天 8 点后自动写日报、处理收件箱，做完弹 Windows 通知。日常状态保存在文件里。项目使用本地 Git 保留可以恢复的版本。
+依赖：PowerShell 7（多数脚本也兼容 Windows PowerShell 5.1）、Python 3（ai-atlas 索引脚本）、可选 yt-dlp（YouTube）、可选 codex / claude / agy CLI（粗分）。2026-12-17 之前的历史来自 [AAA](https://github.com/zihaohe1206-cloud/AAA)。

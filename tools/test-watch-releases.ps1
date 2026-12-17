@@ -5,7 +5,10 @@ $script:fail = 0
 function Check($Name, [bool] $Ok) { "$(if ($Ok) { 'PASS' } else { $script:fail++; 'FAIL' }) $Name" }
 $rows = @('gh:a/new', 'gh:a/old', 'gh:a/none', 'gh:a/down', 'x.example') | ForEach-Object { @{ key = $_; status = 'parked'; reopen = 'windows build' } | ConvertTo-Json -Compress }
 $rows += @{ key = 'gh:a/read'; status = 'read' } | ConvertTo-Json -Compress
-[IO.File]::WriteAllLines("$root/ledger.jsonl", $rows)
+# ai-atlas layout: leads/YYYY/MM.jsonl shards, read together
+$null = New-Item -ItemType Directory -Force "$root/leads/2026"
+[IO.File]::WriteAllLines("$root/leads/2026/11.jsonl", $rows[0..2])
+[IO.File]::WriteAllLines("$root/leads/2026/12.jsonl", $rows[3..($rows.Count - 1)])
 $fetch = { param($Repo)
     switch ($Repo) {
         'a/none' { throw '404 not found' }
