@@ -15,7 +15,7 @@ $lastError = $null
 for ($try = 1; !$FixtureLine -and $try -le 3; $try++) {
     $line = $null
     . (Join-Path $PSScriptRoot 'platform.ps1')
-    $exe = Get-AaaAgentExe codex
+    $exe = Get-RadarAgentExe codex
     if (!$exe) { throw 'codex CLI not found' }
     $info = New-Object Diagnostics.ProcessStartInfo $exe, 'app-server'
     $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true; $info.UseShellExecute = $false

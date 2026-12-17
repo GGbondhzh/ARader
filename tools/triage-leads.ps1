@@ -2,14 +2,13 @@
 #   ./tools/triage-leads.ps1 -Dir <ai-atlas>/daily/2026/12/04/raw
 #   ./tools/triage-leads.ps1 -Dir <ai-atlas>/daily/2026/12/04/raw -RuleFallback
 #   ./tools/triage-leads.ps1 -Dir <ai-atlas>/daily/2026/12/04/raw -TriageFixture fixture.json
-#   ./tools/triage-leads.ps1 -Dir <ai-atlas>/daily/2026/12/04/raw -Agent strata   # local model on the GPU node (tools/gpu.ps1)
 # LLM batch path requires PowerShell 7; on Windows PowerShell 5.1 (or when no agent quota is usable, or -RuleFallback
 # is passed), this script automatically runs deterministic rule-based track caps so it never fails on 5.1 or low quota.
 # Writes <Dir>/triaged.json atomically with mergedUtc, mode, top shortlist, crossSourceEntities, and suspiciousInstructions.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string] $Dir,
-    [ValidateSet('auto', 'agy', 'claude', 'codex', 'strata')] [string] $Agent = 'auto',
+    [ValidateSet('auto', 'agy', 'claude', 'codex')] [string] $Agent = 'auto',
     [ValidateRange(1, 200)] [int] $Top = 12,
     [ValidateRange(1, 2000)] [int] $MaxItems = 400,
     [ValidateRange(1, 200)] [int] $ChunkSize = 35,
@@ -498,8 +497,7 @@ if ($TriageFixture) {
     $mode = if ($batch.Count -eq 0) { 'empty' } else { 'rule-fallback' }
     $usedAgent = 'none'
 } else {
-    # strata = the local model on the GPU node via gpu.ps1 llm-complete (no subscription quota; never picked by auto).
-    if (!$NoQuotaGuard -and $Agent -ne 'strata') {
+    if (!$NoQuotaGuard) {
         $pickedAgent = ''
         try {
             $qArgs = if ($Agent -eq 'auto') { @{ Json = $true } } else { @{ Agent = $Agent; Json = $true } }
@@ -517,13 +515,13 @@ if ($TriageFixture) {
     }
     if ($mode -eq 'llm') {
         . (Join-Path $PSScriptRoot 'platform.ps1')
-        $exe = if ($usedAgent -eq 'strata') { (Get-Process -Id $PID).Path } else { Get-AaaAgentExe $usedAgent }
+        $exe = Get-RadarAgentExe $usedAgent
         if (!$exe) {
             Write-Warning "Agent CLI not found for $usedAgent; falling back to rule-based track selection."
             $mode = 'rule-fallback'
             $usedAgent = 'none'
         } else {
-            $emptyDir = Join-Path ([IO.Path]::GetTempPath()) ("aaa-triage-" + [guid]::NewGuid().ToString('N'))
+            $emptyDir = Join-Path ([IO.Path]::GetTempPath()) ("radar-triage-" + [guid]::NewGuid().ToString('N'))
             New-Item -ItemType Directory -Force -Path $emptyDir | Out-Null
             try {
                 # Build dynamic chunks (smaller batches reduce timeout/truncation; for agy also stay well under Windows arg limit).
@@ -590,11 +588,6 @@ if ($TriageFixture) {
                             } finally {
                                 foreach ($ek in $savedEnv.Keys) { [Environment]::SetEnvironmentVariable($ek, $savedEnv[$ek]) }
                             }
-                        }
-                        'strata' {
-                            $promptFile = Join-Path $emptyDir "strata-prompt-$callsMade.txt"
-                            [IO.File]::WriteAllText($promptFile, $prompt, [Text.UTF8Encoding]::new($false))
-                            Invoke-ProcessWithTimeout $exe @('-NoProfile', '-File', (Join-Path $PSScriptRoot 'gpu.ps1'), 'llm-complete', $promptFile) $null $emptyDir $TimeoutSec
                         }
                         'codex'  { Invoke-ProcessWithTimeout $exe @('exec', '-m', 'gpt-6.2-sol', '-c', 'model_reasoning_effort="low"', '-s', 'read-only', '--skip-git-repo-check', '--output-last-message', $codexOut, '-C', $emptyDir, '-') $prompt $emptyDir $TimeoutSec }
                     }

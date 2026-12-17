@@ -1,6 +1,6 @@
 # 搜索与迭代怎么做决定
 
-只写现行规则；依据都在知识仓库 [ai-atlas](https://github.com/GGbondhzh/AAtlas) 的实验卡里。2026-12-17 拆分前的全文在 AAA 仓库 `METHOD.md`。
+只写现行规则；依据都在知识仓库 [ai-atlas](https://github.com/GGbondhzh/AAtlas) 的实验卡里。
 
 ## 搜索
 

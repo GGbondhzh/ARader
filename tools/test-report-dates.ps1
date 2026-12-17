@@ -27,7 +27,7 @@ $cases = [ordered]@{
     commentTagAllowed = @{ Html = $sample.Replace('</main>', '<!-- <script>ok</script> --></main>'); ExpectReason = '' }
     dataVideoAllowed = @{ Html = $sample.Replace('</main>', '<video controls src="data:video/mp4;base64,AAAA"></video></main>'); ExpectReason = '' }
 }
-$lab = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('aaa-date-check-' + [guid]::NewGuid().ToString('N')))).FullName  # CreateTempSubdirectory needs .NET 7; 5.1 runs on .NET Framework
+$lab = [IO.Directory]::CreateDirectory((Join-Path ([IO.Path]::GetTempPath()) ('radar-date-check-' + [guid]::NewGuid().ToString('N')))).FullName  # CreateTempSubdirectory needs .NET 7; 5.1 runs on .NET Framework
 $atlas = [IO.Directory]::CreateDirectory((Join-Path $lab 'atlas')).FullName
 $reports = [IO.Directory]::CreateDirectory((Join-Path $atlas 'daily/2026/11/25')).FullName
 $toolsDir = [IO.Directory]::CreateDirectory((Join-Path $lab 'tools')).FullName

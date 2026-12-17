@@ -123,9 +123,9 @@ function Assert-OfflineSafeHtml([string] $Path) {
     }
 }
 
-$lock = [Threading.Mutex]::new($false, 'Local\AAA-DailyReport-Publish')
+$lock = [Threading.Mutex]::new($false, 'Local\Radar-DailyReport-Publish')
 $locked = $false
-$temp = Join-Path $desktop ('.aaa-report-' + [guid]::NewGuid() + '.tmp')
+$temp = Join-Path $desktop ('.radar-report-' + [guid]::NewGuid() + '.tmp')
 try {
     try { $locked = $lock.WaitOne(15000) }
     catch [Threading.AbandonedMutexException] { $locked = $true }

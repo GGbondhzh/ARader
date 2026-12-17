@@ -20,4 +20,4 @@ pwsh -NoProfile -File ai-radar/tools/run-daily.ps1 -Stage finish
 | 下一步做什么 | [NEXT.md](NEXT.md) |
 | 日报怎么写 | [docs/daily-report.md](docs/daily-report.md) |
 
-依赖：PowerShell 7（多数脚本也兼容 Windows PowerShell 5.1）、Python 3（ai-atlas 索引脚本）、可选 yt-dlp（YouTube）、可选 codex / claude / agy CLI（粗分）。2026-12-17 之前的历史来自 [AAA](https://github.com/zihaohe1206-cloud/AAA)。
+依赖：PowerShell 7（多数脚本也兼容 Windows PowerShell 5.1）、Python 3（ai-atlas 索引脚本）、可选 yt-dlp（YouTube）、可选 codex / claude / agy CLI（粗分）。

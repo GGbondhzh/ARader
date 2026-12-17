@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$root = Join-Path ([IO.Path]::GetTempPath()) ("aaa-d-" + [guid]::NewGuid())
+$root = Join-Path ([IO.Path]::GetTempPath()) ("radar-d-" + [guid]::NewGuid())
 $repo = Split-Path $PSScriptRoot -Parent
 $script:fail = 0
 function Check($Name, [bool] $Ok) { "$(if ($Ok) { 'PASS' } else { $script:fail++; 'FAIL' }) $Name" }
@@ -7,8 +7,8 @@ function Reset-Copy {
     if (Test-Path $root) { Remove-Item -LiteralPath $root -Recurse -Force }
     $null = New-Item -ItemType Directory $root
     Copy-Item (Join-Path $repo '*.md') $root
-    # tools/: only files Git knows (tracked + untracked-not-ignored). A recursive copy pulled ignored model caches
-    # (tools/image 139 GB on the Windows box) into %TEMP% on every Reset-Copy (2026-12-08).
+    # tools/: only files Git knows (tracked + untracked-not-ignored). A recursive copy pulled large ignored caches
+    # into %TEMP% on every Reset-Copy (2026-12-08).
     foreach ($f in @(git -C $repo ls-files --cached --others --exclude-standard -- 'tools')) {
         $src = Join-Path $repo $f
         if (!(Test-Path -LiteralPath $src -PathType Leaf)) { continue }
