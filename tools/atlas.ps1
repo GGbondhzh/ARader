@@ -1,6 +1,6 @@
 # Where the knowledge repo (ai-atlas) lives and where each kind of data goes. Windows PowerShell 5.1 and 7 (keep ASCII).
 # Dot-source it: . (Join-Path $PSScriptRoot 'atlas.ps1')
-#   Get-AtlasRoot [-Path <dir>]      explicit path, else $env:AI_ATLAS, else ../ai-atlas next to this repo; throws if missing
+#   Get-AtlasRoot [-Path <dir>]      explicit path, else $env:AI_ATLAS, else ../ai-atlas or ../AAtlas next to this repo; throws if missing
 #   Get-AtlasDayDir <root> <date>    daily/YYYY/MM/DD (L3 folder of one day: full.md, report.html, raw/)
 #   Get-AtlasLedgerFiles <root>      leads/YYYY/MM.jsonl shards, oldest first
 #   Get-AtlasLedgerShard <root> <date>  shard a new lead row for that date goes to
@@ -9,11 +9,14 @@ function Get-AtlasRoot([string] $Path) {
     $cands = @()
     if ($Path) { $cands += $Path }
     elseif ($env:AI_ATLAS) { $cands += $env:AI_ATLAS }
-    else { $cands += (Join-Path (Split-Path (Split-Path $PSScriptRoot -Parent) -Parent) 'ai-atlas') }
+    else {
+        $parent = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+        $cands += (Join-Path $parent 'ai-atlas'); $cands += (Join-Path $parent 'AAtlas')
+    }
     foreach ($c in $cands) {
         if ($c -and (Test-Path -LiteralPath $c -PathType Container)) { return (Resolve-Path -LiteralPath $c).Path }
     }
-    throw "ai-atlas not found ($($cands -join ', ')). Clone it next to ai-radar or set AI_ATLAS."
+    throw "ai-atlas not found ($($cands -join ', ')). Clone GGbondhzh/AAtlas next to this repo or set AI_ATLAS."
 }
 function Get-AtlasDayDir([string] $Root, [string] $Date) {
     $d = [datetime]::ParseExact($Date, 'yyyy-MM-dd', [cultureinfo]::InvariantCulture)

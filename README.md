@@ -2,11 +2,11 @@
 
 每天从 HN、Reddit、V2EX、掘金、GitHub Trending、Hugging Face、YouTube、RSS（含 AIHOT）等来源采集 AI / agent 技术动态，去重、打分、用低档模型粗分，交给 agent 写中文日报。
 
-结果写进公开知识仓库 [ai-atlas](https://github.com/zihaohe1206-cloud/ai-atlas)（分层索引，agent 逐层读）。本仓库只放代码。
+结果写进公开知识仓库 [ai-atlas](https://github.com/GGbondhzh/AAtlas)（分层索引，agent 逐层读）。本仓库只放代码。
 
 ```sh
-git clone https://github.com/zihaohe1206-cloud/ai-radar
-git clone https://github.com/zihaohe1206-cloud/ai-atlas     # 放在同一个父目录，或设 AI_ATLAS
+git clone https://github.com/GGbondhzh/ARader ai-radar
+git clone https://github.com/GGbondhzh/AAtlas ai-atlas   # 同一个父目录（目录叫 AAtlas 也认），或设 AI_ATLAS
 pwsh -NoProfile -File ai-radar/tools/run-daily.ps1 -Stage sample
 # agent 按打印的任务写日报和当天卡片
 pwsh -NoProfile -File ai-radar/tools/run-daily.ps1 -Stage finish
