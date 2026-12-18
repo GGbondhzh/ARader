@@ -12,10 +12,8 @@
 param(
     [Parameter(Mandatory)] [string] $Dir,
     [string] $Ledger = '',
-    # Titles matching this get +2, others -2 (empty string turns it off). Added after the head-to-head showed
-    # off-topic Show HN repos (budget apps, games) filling the top 12. Expanded 2026-11-29 after blind A/B on 4 shard
-    # sets (Claude 7:3, Codex 8:3, 0 false positives across 354 leads). Keep ASCII (\uXXXX for Chinese).
-    [string] $Topic = '(?i)(?<![a-z0-9])(ai|llms?|gpt|chatgpt|openai|anthropic|deepseek|agents?|agentic|claude|codex|copilot|cursor|windsurf|antigravity|agy|kiro|mcp|skills?|prompts?|rag|tokens?|inference|models?|gemini|qwen\d*(?:vl|coder|math|omni)?|llama\d*|whisper|ollama|vibe[- ]?cod\w*|coding assistant|opencode|mistral|(?:claude[- ]?)?(?:opus|sonnet|haiku)[- ]?\d|claude[- ]?(?:opus|sonnet|haiku)|kimi|diffusion|(?-i:LoRA)|lora[- ]?(?:train\w*|adapter\w*|fine[- ]?tun\w*)|comfyui|flux(?:\.\d+|\d+|[- ]?(?:\d+|dev|schnell|pro|kontext|klein))|krea|image[- ]?(?:gen\w*|edit\w*)|video[- ]?gen\w*|fine[- ]?tun\w*|quantiz\w*|gguf|vllm|sglang|evals?)(?![a-z0-9])|\u6A21\u578B|\u667A\u80FD\u4F53|\u63D0\u793A\u8BCD|\u7F16\u7A0B|\u6587\u751F\u56FE|\u56FE\u751F\u56FE|\u751F\u56FE(?:\u6A21\u578B|\u5DE5\u5177)|\u89C6\u9891\u751F\u6210',   # Chinese terms escaped: 5.1 reads BOM-less files as ANSI
+    [string] $CoreTopic = '(?i)(?<![a-z0-9])(claude(?:\s*code)?|anthropic|(?:claude[- ]?)?(?:opus|sonnet|haiku)[- ]?\d|claude[- ]?(?:opus|sonnet|haiku)|antigravity|agy|meta\s+muse|muse\s+(?:spark|ember|code|agent|image|video|voice)|muse-code-sdk)(?![a-z0-9])',
+    [string] $Topic = '(?i)(?<![a-z0-9])(ai|llms?|agents?|agentic|mcp|skills?|hooks?|subagents?|prompts?|context|cach(?:e|ing)|worktree|workflow|evals?|gemini|coding assistant|vibe[- ]?cod\w*)(?![a-z0-9])|\u667A\u80FD\u4F53|\u63D0\u793A\u8BCD|\u5DE5\u4F5C\u6D41|\u7F16\u7A0B',
     [string] $Feedback
 )
 $ErrorActionPreference = 'Stop'
@@ -32,7 +30,8 @@ if (Test-Path -LiteralPath $Ledger) { $Ledger = (Resolve-Path -LiteralPath $Ledg
 $dateKind = (Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')
 function Read-Json([string] $Text) { if ($dateKind) { $Text | ConvertFrom-Json -DateKind String } else { $Text | ConvertFrom-Json } }
 
-$news = '(^|\.)((techcrunch|theverge|bloomberg|reuters|wsj|nytimes|ft|cnbc|businessinsider|zdnet|theregister|arstechnica|wired|forbes|axios|venturebeat|siliconangle|infoq|404media|engadget|fortune|economist|bbc|theguardian|youtube|twitter|linkedin)\.[a-z]{2,}(\.[a-z]{2,})?|spectrum\.ieee\.org|x\.com)$'
+$news = '(^|\.)((techcrunch|theverge|bloomberg|reuters|wsj|nytimes|ft|cnbc|businessinsider|zdnet|theregister|arstechnica|wired|forbes|axios|venturebeat|siliconangle|infoq|404media|engadget|fortune|economist|bbc|theguardian|linkedin)\.[a-z]{2,}(\.[a-z]{2,})?|spectrum\.ieee\.org)$'
+$neutral = '(^|\.)(youtube\.com|youtu\.be|twitter\.com|x\.com)$'
 $code = '(^|\.)(github\.com|gitlab\.com|codeberg\.org|huggingface\.co|arxiv\.org|sr\.ht)$'   # whole-label match: linux.com is not x.com
 $discussion = '(^|\.)(news\.ycombinator\.com|v2ex\.com|reddit\.com|redd\.it|lobste\.rs)$'
 function Get-IdentityKey([string] $Link) {
@@ -89,19 +88,27 @@ function Get-DiscussionTitleKey([string] $Title) {
     "title:$t"
 }
 
-function Get-OriginalScore([string] $Title, [string] $Link) {
+$feedKindRank = @{ 'official_release' = 4; 'official_blog' = 3; 'eng_blog' = 2; 'aggregator' = 1 }
+function Get-OriginalScore([string] $Title, [string] $Link, [string] $FeedKind = '') {
     $h = 0
     $hostName = ''
     if ($Link) { try { $hostName = ([uri] $Link).Host -replace '^www\.' } catch { } }
-    if (!$hostName -or $hostName -match $discussion) { $h -= 1 }   # discussion page only
+    if (!$hostName -or $hostName -match $discussion) { $h -= 1 }
     elseif ($hostName -match $news) { $h -= 2 }
+    elseif ($hostName -match $neutral) { }
     elseif ($hostName -match $code) { $h += 2 }
-    elseif ($hostName.Split('.').Count -le 3) { $h += 1 }                                 # small own site / blog
+    elseif ($hostName.Split('.').Count -le 3) { $h += 1 }
+    if ($FeedKind -in 'official_release', 'official_blog') { $h += 2 }
+    elseif ($FeedKind -eq 'eng_blog') { $h += 1 }
     if ($Title -match '(?i)^show hn') { $h += 1 }
     if ($Title -match '(?i)\b(i|we|my|our)\b|what broke|lessons|learned|how i|postmortem|benchmark|measured|tested|\bvs\.?\b|compar|experiment|study|open[- ]source|released?\b|v\d+\.\d') { $h += 1 }
-    # Whole words only: 'voiceover' contains 'ceo' (2026-11-27 false penalty).
-    if ($Title -match '(?i)(?<![a-z])(announc\w*|introduc\w*|launch\w*|funding|raises|acquir\w*|lawsuit|ceo|stocks?)(?![a-z])') { $h -= 1 }
-    if ($Topic) { if ($Title -match $Topic) { $h += 2 } else { $h -= 2 } }
+    $isTrustedFeed = $FeedKind -in 'official_release', 'official_blog', 'eng_blog'
+    $hypeRx = if ($isTrustedFeed) { '(?i)(?<![a-z])(funding|raises|acquir\w*|lawsuit|ceo|stocks?)(?![a-z])' }
+        else { '(?i)(?<![a-z])(announc\w*|introduc\w*|launch\w*|funding|raises|acquir\w*|lawsuit|ceo|stocks?)(?![a-z])' }
+    if ($Title -match $hypeRx) { $h -= 1 }
+    if ($CoreTopic -and $Title -match $CoreTopic) { $h += 3 }
+    elseif ($Topic -and $Title -match $Topic) { $h += 1 }
+    elseif ($CoreTopic -or $Topic) { $h -= 2 }
     $h
 }
 
@@ -219,7 +226,8 @@ $merged = foreach ($sighting in $sightings) {
     if ($time -is [datetime]) { $time = $time.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
     $row = $group.Row
     $isNew = !$row
-    $snip = if ($lead.PSObject.Properties['Snippet'] -and $lead.Snippet) { [string]$lead.Snippet } else { '' }
+    $leadSnip = if ($lead.PSObject.Properties['Snippet'] -and $lead.Snippet) { [string]$lead.Snippet } else { '' }
+    $leadFeedKind = if ($lead.PSObject.Properties['FeedKind'] -and $lead.FeedKind) { [string]$lead.FeedKind } else { '' }
     $leadEng = Get-LeadEngagement ([string]$lead.Title)
     if ($isNew) {
         $isKnown = [bool]($group.Keys | Where-Object { $known.Contains($_) } | Select-Object -First 1)
@@ -234,12 +242,15 @@ $merged = foreach ($sighting in $sightings) {
         $row = [pscustomobject]@{
             Key = $sighting.Key; Known = $isKnown; KnownRepoUpdate = $knownRepoUpdate
             TimeUtc = $time; Title = $lead.Title; Url = $lead.Url; Project = $null; Sources = @($lead.Source)
-            Snippet = $snip; MaxEngagement = $leadEng
+            Snippet = $leadSnip; FeedKind = $leadFeedKind; MaxEngagement = $leadEng
         }
         $group.Row = $row
     } else {
         if ($lead.Source -notin $row.Sources) { $row.Sources += $lead.Source }
-        if ($snip.Length -gt ([string]$row.Snippet).Length) { $row.Snippet = $snip }
+        if ($leadSnip.Length -gt ([string]$row.Snippet).Length) { $row.Snippet = $leadSnip }
+        $newRank = if ($leadFeedKind -and $feedKindRank.ContainsKey($leadFeedKind)) { $feedKindRank[$leadFeedKind] } else { 0 }
+        $curRank = if ($row.FeedKind -and $feedKindRank.ContainsKey($row.FeedKind)) { $feedKindRank[$row.FeedKind] } else { 0 }
+        if ($newRank -gt $curRank) { $row.FeedKind = $leadFeedKind }
         if ($leadEng -gt [double]$row.MaxEngagement) { $row.MaxEngagement = $leadEng }
         if ($time -gt $row.TimeUtc) {
             $row.TimeUtc = $time
@@ -261,7 +272,7 @@ $merged = foreach ($sighting in $sightings) {
 $installOnly = 'skills.sh Trending'
 $feedbackState = Read-FeedbackState $Feedback
 foreach ($row in $merged) {
-    $score = Get-OriginalScore $row.Title $(if ($row.Project) { $row.Project } else { $row.Url })
+    $score = Get-OriginalScore $row.Title $(if ($row.Project) { $row.Project } else { $row.Url }) ([string]$row.FeedKind)
     if (@($row.Sources | Where-Object { $_ -ne $installOnly }).Count -eq 0) { $score -= 4 }
     $isBarePre = Test-BarePrerelease ([string]$row.Key) ([string]$row.Snippet)
     if ($isBarePre) { $score -= 5 }

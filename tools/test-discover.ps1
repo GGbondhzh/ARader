@@ -627,28 +627,28 @@ Check 'Sources selects only the requested feeds, maps aliases, deduplicates, and
         $true
     } finally { $unavailable = @() }
 }
-Check 'merge-leads Topic matches expanded AI/media-gen/versioned terms individually and avoids ambiguous false positives' {
+Check 'merge-leads CoreTopic/Topic tiers, FeedKind boost, announcement exemption, and neutral x.com scoring' {
     $dir = Join-Path ([IO.Path]::GetTempPath()) ("merge-topic-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory $dir | Out-Null
     try {
         $t = '2026-11-28T10:00:00Z'
-        $zhVideoGen = -join ([char[]](0x89C6, 0x9891, 0x751F, 0x6210))
-        $zhTextToImg = -join ([char[]](0x6587, 0x751F, 0x56FE))
+        $zhWorkflow = -join ([char[]](0x5DE5, 0x4F5C, 0x6D41))
         $zhFalseImg = -join ([char[]](0x5B66, 0x751F, 0x56FE, 0x4E66, 0x9986))
         $leads = @(
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Run Qwen2VL locally'; Url = 'https://example.org/p1'; Project = 'https://github.com/u/p1' }
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Training a character LoRA'; Url = 'https://example.org/p2'; Project = 'https://github.com/u/p2' }
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'FLUX.3 Klein weights'; Url = 'https://example.org/p3'; Project = 'https://github.com/u/p3' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Claude Code hooks patterns'; Url = 'https://example.org/p1'; Project = 'https://github.com/u/p1' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Antigravity multi-agent setup'; Url = 'https://example.org/p2'; Project = 'https://github.com/u/p2' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Meta Muse Spark agent guide'; Url = 'https://example.org/p3'; Project = 'https://github.com/u/p3' }
             [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Opus 5.5 Rust code'; Url = 'https://example.org/p4'; Project = 'https://github.com/u/p4' }
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'OpenCode desktop client'; Url = 'https://example.org/p5'; Project = 'https://github.com/u/p5' }
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = "MAGI-2 $zhVideoGen web app"; Url = 'https://example.org/p6'; Project = 'https://github.com/u/p6' }
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = "$zhTextToImg workflow"; Url = 'https://example.org/p7'; Project = 'https://github.com/u/p7' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'MCP server subagent context'; Url = 'https://example.org/t1'; Project = 'https://github.com/u/t1' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = "Agent $zhWorkflow setup"; Url = 'https://example.org/t2'; Project = 'https://github.com/u/t2' }
             [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Haiku OS R1/beta6'; Url = 'https://example.org/n1'; Project = 'https://github.com/u/n1' }
             [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Opus audio codec encoder'; Url = 'https://example.org/n2'; Project = 'https://github.com/u/n2' }
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Meshtastic LoRa mesh node'; Url = 'https://example.org/n3'; Project = 'https://github.com/u/n3' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'MuseScore notation editor'; Url = 'https://example.org/n3'; Project = 'https://github.com/u/n3' }
             [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Flux GitOps for Kubernetes'; Url = 'https://example.org/n4'; Project = 'https://github.com/u/n4' }
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = 'Fast video player with low memory'; Url = 'https://example.org/n5'; Project = 'https://github.com/u/n5' }
-            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = "$zhFalseImg search"; Url = 'https://example.org/n6'; Project = 'https://github.com/u/n6' }
+            [pscustomobject]@{ Source = 'Show HN'; TimeUtc = $t; Title = "$zhFalseImg search"; Url = 'https://example.org/n5'; Project = 'https://github.com/u/n5' }
+            [pscustomobject]@{ Source = 'Feeds'; FeedKind = 'official_blog'; TimeUtc = $t; Title = '[Antigravity] Introducing Agent View'; Url = 'https://antigravity.google/blog/agent-view'; Project = 'https://antigravity.google/blog/agent-view' }
+            [pscustomobject]@{ Source = 'Feeds'; FeedKind = 'eng_blog'; TimeUtc = $t; Title = '[Eng] Claude Code context engineering'; Url = 'https://simonwillison.net/2026/12/18/cc'; Project = 'https://simonwillison.net/2026/12/18/cc' }
+            [pscustomobject]@{ Source = 'Feeds'; FeedKind = 'aggregator'; TimeUtc = $t; Title = '[AIHOT] Claude Code tip'; Url = 'https://x.com/someone/status/123'; Project = 'https://x.com/someone/status/123' }
         )
         [IO.File]::WriteAllText((Join-Path $dir 'discover-show-hn.json'), (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ source = 'Show HN'; since = $t; until = $t; leads = $leads })), [Text.UTF8Encoding]::new($false))
         $ledger = Join-Path $dir 'ledger.jsonl'; Set-Content $ledger '' -Encoding ascii
@@ -656,12 +656,23 @@ Check 'merge-leads Topic matches expanded AI/media-gen/versioned terms individua
         $rows = @(& (Join-Path $PSScriptRoot 'merge-leads.ps1') -Dir $dir -Ledger $ledger -Feedback $noFb)
         $byUrl = @{}
         foreach ($r in $rows) { $byUrl[$r.Url] = $r.Score }
-        # github (+2) + topic (+2) = 4 for p1..p7; github (+2) - topic (-2) = 0 for n1..n6
-        foreach ($k in 'p1','p2','p3','p4','p5','p6','p7') {
-            if ($byUrl["https://example.org/$k"] -ne 4) { throw "Expected positive score 4 for $k, got $($byUrl["https://example.org/$k"])" }
+        foreach ($k in 'p1','p2','p3','p4') {
+            if ($byUrl["https://example.org/$k"] -ne 5) { throw "Expected CoreTopic score 5 for $k, got $($byUrl["https://example.org/$k"])" }
         }
-        foreach ($k in 'n1','n2','n3','n4','n5','n6') {
+        foreach ($k in 't1','t2') {
+            if ($byUrl["https://example.org/$k"] -ne 3) { throw "Expected Topic score 3 for $k, got $($byUrl["https://example.org/$k"])" }
+        }
+        foreach ($k in 'n1','n2','n3','n4','n5') {
             if ($byUrl["https://example.org/$k"] -ne 0) { throw "Expected negative score 0 for $k, got $($byUrl["https://example.org/$k"])" }
+        }
+        if ($byUrl['https://antigravity.google/blog/agent-view'] -ne 6) {
+            throw "Expected official_blog + CoreTopic score 6, got $($byUrl['https://antigravity.google/blog/agent-view'])"
+        }
+        if ($byUrl['https://simonwillison.net/2026/12/18/cc'] -ne 5) {
+            throw "Expected eng_blog + CoreTopic score 5, got $($byUrl['https://simonwillison.net/2026/12/18/cc'])"
+        }
+        if ($byUrl['https://x.com/someone/status/123'] -ne 3) {
+            throw "Expected neutral x.com + CoreTopic score 3, got $($byUrl['https://x.com/someone/status/123'])"
         }
         $true
     } finally { Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue }

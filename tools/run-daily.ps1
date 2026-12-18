@@ -62,10 +62,10 @@ if ($Stage -eq 'sample') {
     $since = if ($last) { [DateTimeOffset] $last.until } else { $Now.AddDays(-1) }
     # Cap lookback at 5 days so a long run of partial days never exceeds YouTube's 7-day filter.
     if (($Now - $since).TotalDays -gt 5) { $since = $Now.AddDays(-5) }
-    $interest = if ($last -and $last.interest) { @($last.interest) } else { @('agent', 'skill', 'claude', 'codex', 'mcp') }
+    $interest = @('claude', 'antigravity', 'agy', 'muse', 'mcp', 'skill', 'agent')
     Remove-Item -LiteralPath (Join-Path $rawDir 'triaged.json') -Force -ErrorAction SilentlyContinue
-    & (Join-Path $tools 'discover.ps1') -Since $since -Until $Now -Interest $interest -HNStories -HNBroad -Lobsters -Feeds -V2EXWide `
-        -RedditWide -YouTube -GitHubTrending -SkillsTrending -Trendshift -Juejin -OutDir $rawDir | Out-Null
+    & (Join-Path $tools 'discover.ps1') -Since $since -Until $Now -Interest $interest -NoHF -HNStories -HNBroad -Lobsters -Feeds -V2EXWide `
+        -RedditWide -YouTube -OutDir $rawDir | Out-Null
     & (Join-Path $tools 'merge-leads.ps1') -Dir $rawDir -Ledger (Join-Path $Atlas 'leads') -Feedback (Join-Path $Atlas 'state/feedback.jsonl') | Out-Null
     $triageArgs = @{ Dir = $rawDir; TimeoutSec = 120 }
     if ($Agent) { $triageArgs.Agent = $Agent }
