@@ -21,16 +21,16 @@ param(
     [switch] $YouTube,
     # YouTube search phrases. Kept separate from -Interest: single prefix words like 'search' pull unrelated
     # videos (2026-11-27: a family vlog), while title-prefix matching suits the other feeds.
-    [string[]] $YouTubeQuery = @('claude code', 'codex cli', 'AI agent skills', 'MCP server'),
+    [string[]] $YouTubeQuery = @('claude code', 'google antigravity', 'meta muse', 'claude code workflow'),
     # -HNStories adds ordinary HN stories found by keyword relevance (points >= 3), not only Show HN.
     # 2026-11-27 against last30days, 7-day window: 6 queries found all 6 of its HN-based leads, which had 4-13 points
     # and never reach the front page. About 36 stories a day; newest first within -Limit.
     [switch] $HNStories,
-    [string[]] $HNQuery = @('coding agent', 'AI agents', 'claude code', 'codex', 'MCP', 'agent skills'),
+    [string[]] $HNQuery = @('claude code', 'antigravity', 'meta muse', 'muse spark', 'claude agent', 'MCP'),
     # -Reddit reads the public Arctic Shift archive (no account; Reddit itself answered 403 to last30days on 2026-11-27).
     # The archive rate-limits bursts ("Timeout. Maybe slow down a bit"), so requests are spaced 1 s apart.
     [switch] $Reddit,
-    [string[]] $Subreddit = @('LocalLLaMA', 'ClaudeAI', 'ChatGPTCoding', 'ClaudeCode'),
+    [string[]] $Subreddit = @('ClaudeCode', 'ClaudeAI', 'google_antigravity', 'GoogleGeminiAI'),
     # Also write each source's leads to <OutDir>/discover-<source>.json as soon as that source succeeds.
     # A failed source leaves its previous shard untouched; merge with tools/merge-leads.ps1.
     [string] $OutDir = '',
@@ -50,6 +50,7 @@ param(
     [string] $FeedsFile = (Join-Path $PSScriptRoot 'feeds.json'),
     [switch] $V2EXWide,
     [switch] $RedditWide,
+    [switch] $NoHF,
     [string[]] $Sources = @()
 )
 
@@ -214,7 +215,7 @@ function Parse-FeedDate([string] $Raw) {
     try { return [DateTimeOffset]::Parse($s, [cultureinfo]::InvariantCulture) } catch { return $null }
 }
 
-function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project, [string] $Snippet = '') {
+function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project, [string] $Snippet = '', [string] $FeedKind = '') {
     if ($Time -ge $start -and $Time -lt $end -and $Title -and $Url) {
         $format = 'yyyy-MM-ddTHH:mm:ssZ'
         if ($Source -in $snapshotSources -and [DateTimeOffset]::FromUnixTimeSeconds($Time.ToUnixTimeSeconds()) -lt $start) {
@@ -228,6 +229,7 @@ function New-Lead($Source, [DateTimeOffset] $Time, $Title, $Url, $Project, [stri
             Project = $Project
         }
         if ($Snippet) { $obj | Add-Member -NotePropertyName Snippet -NotePropertyValue $Snippet }
+        if ($FeedKind) { $obj | Add-Member -NotePropertyName FeedKind -NotePropertyValue $FeedKind }
         $obj
     }
 }
@@ -296,7 +298,7 @@ if ($PSBoundParameters.ContainsKey('Sources')) {
     }
     $selectedSources = $selectedList.ToArray()
 } else {
-    $selectedSources = @('Show HN', 'HF Daily Papers', 'V2EX')
+    $selectedSources = if ($NoHF) { @('Show HN', 'V2EX') } else { @('Show HN', 'HF Daily Papers', 'V2EX') }
     if ($HNStories) { $selectedSources += 'HN' }
     if ($HNBroad) { $selectedSources += 'HN Broad' }
     if ($Reddit -or $RedditWide) { $selectedSources += 'Reddit' }
@@ -441,7 +443,7 @@ foreach ($source in $selectedSources) {
                             $sNode = $e.SelectSingleNode('atom:summary', $ns)
                             if (!$sNode) { $sNode = $e.SelectSingleNode('atom:content', $ns) }
                             $snip = if ($sNode) { Clean-Snippet $sNode.InnerText 350 } else { '' }
-                            New-Lead $source $time "[$($f.name)] $($tNode.InnerText.Trim())" $link.Trim() $link.Trim() $snip
+                            New-Lead $source $time "[$($f.name)] $($tNode.InnerText.Trim())" $link.Trim() $link.Trim() $snip ([string]$f.kind)
                         }
                     } else {
                         foreach ($item in $xmlDoc.SelectNodes('//item')) {
@@ -465,7 +467,7 @@ foreach ($source in $selectedSources) {
                                     try { if (([uri] $cand).Host -ne $feedHost) { $linkText = $cand; break } } catch { }
                                 }
                             }
-                            New-Lead $source $time "[$($f.name)] $titleText" $linkText $linkText $snip
+                            New-Lead $source $time "[$($f.name)] $titleText" $linkText $linkText $snip ([string]$f.kind)
                         }
                     }
                 }
@@ -507,7 +509,7 @@ foreach ($source in $selectedSources) {
                 # Each subreddit gets an equal share. With -RedditWide, keep both top-score and substantive text/link posts
                 # (2026-11-27 reddit-weight and 2026-12-04 open-discovery showed hands-on experience posts often have low upvotes).
                 $subInput = if ($RedditWide -and !$PSBoundParameters.ContainsKey('Subreddit')) {
-                    @('LocalLLaMA', 'ClaudeAI', 'ChatGPTCoding', 'ClaudeCode', 'AI_Agents', 'GoogleGeminiAI')
+                    @('ClaudeCode', 'ClaudeAI', 'google_antigravity', 'GoogleGeminiAI', 'AI_Agents')
                 } else { $Subreddit }
                 $winDays = [int][math]::Max(1, [math]::Ceiling(($end - $start).TotalDays))
                 $subs = @($subInput -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
