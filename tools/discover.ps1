@@ -411,7 +411,7 @@ foreach ($source in $selectedSources) {
                 foreach ($f in $feedList) {
                     if (!$f.url -or !$f.name) { continue }
                     try {
-                        $resp = Invoke-WebRequest -Uri $f.url -TimeoutSec 15 -UseBasicParsing -UserAgent 'AAA-Discovery/1.0'
+                        $resp = Invoke-WebRequest -Uri $f.url -TimeoutSec 15 -UseBasicParsing -UserAgent 'ai-radar/1.0'
                         $reader = [IO.StreamReader]::new($resp.RawContentStream, [Text.Encoding]::UTF8)
                         try { $xmlText = $reader.ReadToEnd() } finally { $reader.Dispose() }
                         $sr = New-Object IO.StringReader($xmlText)

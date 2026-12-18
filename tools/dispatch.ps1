@@ -43,7 +43,7 @@ $Dir = (Resolve-Path $Dir).Path
 if (!$Log) { $Log = Join-Path $Dir 'dispatch.jsonl' }
 $repo = Split-Path $PSScriptRoot
 . (Join-Path $PSScriptRoot 'platform.ps1')
-$agyExe = Get-AaaAgentExe agy; if (!$agyExe) { $agyExe = 'agy' }   # Mac: official script puts agy in ~/.local/bin, off PATH (2026-12-02)
+$agyExe = Get-RadarAgentExe agy; if (!$agyExe) { $agyExe = 'agy' }   # Mac: official script puts agy in ~/.local/bin, off PATH (2026-12-02)
 
 function Get-StartEffort {
     if ($Effort -ne 'auto') { return $Effort }
@@ -100,7 +100,7 @@ function Invoke-Agent([string] $level, [string] $text) {
         $global:LASTEXITCODE = 0
         $out = switch ($Agent) {
             'codex' {
-                $exe = Get-AaaAgentExe codex
+                $exe = Get-RadarAgentExe codex
                 if (!$exe) { throw 'codex CLI not found' }
                 $pre = @(); $net = @()
                 if ($Web) { $pre = @('--search'); $net = @('-c', 'sandbox_workspace_write.network_access=true') }
@@ -113,7 +113,7 @@ function Invoke-Agent([string] $level, [string] $text) {
                 $toolList = if ($Web) { "$ClaudeTools,WebFetch,WebSearch" } else { $ClaudeTools }
                 $mode = if ($Unattended) { 'dontAsk' } else { 'acceptEdits' }
                 $extra = @('--permission-mode', $mode, '--tools', $toolList, '--strict-mcp-config')
-                $claudeExe = Get-AaaAgentExe claude
+                $claudeExe = Get-RadarAgentExe claude
                 if (!$claudeExe) { throw 'claude CLI not found' }
                 # claude -p always uses ANTHROPIC_API_KEY when present, and ANTHROPIC_AUTH_TOKEN ranks above it
                 # (code.claude.com/docs/en/authentication, 2026-12-06): start the child without both so it bills the

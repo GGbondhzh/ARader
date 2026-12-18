@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $k = Join-Path $PSScriptRoot 'knowledge.ps1'
-$root = Join-Path ([IO.Path]::GetTempPath()) ("aaa-k-" + [guid]::NewGuid())
+$root = Join-Path ([IO.Path]::GetTempPath()) ("radar-k-" + [guid]::NewGuid())
 $null = New-Item -ItemType Directory $root
 $script:fail = 0
 function Check($Name, [bool] $Ok) { "$(if ($Ok) { 'PASS' } else { $script:fail++; 'FAIL' }) $Name" }
@@ -83,7 +83,7 @@ try {
     $null = & $k -Root $root -AddJson '{"url":"https://idem-upd.example/1","source":"Idem","status":"parked","note":"same","reopen":"v2"}' -Idempotent
     Check 'AddJson -Idempotent keeps legitimate update when reopen changes' ((LedgerLines $root) -eq ($afterV1 + 1))
     # Missing trailing newline in existing ledger must not corrupt JSONL when appending a new row:
-    $noNlRoot = Join-Path ([IO.Path]::GetTempPath()) ("aaa-nonl-" + [guid]::NewGuid())
+    $noNlRoot = Join-Path ([IO.Path]::GetTempPath()) ("radar-nonl-" + [guid]::NewGuid())
     New-Item -ItemType Directory $noNlRoot | Out-Null
     try {
         $null = New-Item -ItemType Directory -Force (Split-Path (Shard $noNlRoot) -Parent)

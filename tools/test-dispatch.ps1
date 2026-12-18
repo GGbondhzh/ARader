@@ -115,7 +115,7 @@ $oldPath = $env:PATH
 $env:PATH = $bin + [IO.Path]::PathSeparator + $oldPath
 # Refuse to run if dispatch.ps1 would pick anything but the fake (a real agy would spend quota with -NoQuotaGuard).
 . (Join-Path $PSScriptRoot 'platform.ps1')
-$resolved = Get-AaaAgentExe agy
+$resolved = Get-RadarAgentExe agy
 if (!$resolved -or !$resolved.StartsWith($bin)) { $env:PATH = $oldPath; throw "fake agy not first: agy resolves to '$resolved'" }
 $shell = if ($PSVersionTable.PSVersion.Major -ge 7) { 'pwsh' } else { 'powershell' }
 $extra = if ($PSVersionTable.PSVersion.Major -ge 7) { ,('-NoProfile') } else { @('-NoProfile', '-ExecutionPolicy', 'Bypass') }
@@ -268,7 +268,7 @@ exit /b 0
         [IO.File]::WriteAllText($fakeClaude, "#!/bin/sh`necho `"{\`"is_error\`":false,\`"result\`":\`"key=`${ANTHROPIC_API_KEY:+set}`${ANTHROPIC_API_KEY:-unset} token=`${ANTHROPIC_AUTH_TOKEN:+set}`${ANTHROPIC_AUTH_TOKEN:-unset}\`"}`"`n")
         & chmod +x $fakeClaude
     }
-    $env:AAA_CLAUDE_EXE = $fakeClaude
+    $env:RADAR_CLAUDE_EXE = $fakeClaude
     $env:ANTHROPIC_API_KEY = 'fake-test-key'
     $env:ANTHROPIC_AUTH_TOKEN = 'fake-test-token'
     $kDir = Join-Path $lab 'claude-env'
@@ -279,7 +279,7 @@ exit /b 0
     $kText = if ($kLog) { Get-Content -Raw $kLog.FullName } else { '' }
     Check 'dispatch starts claude without ANTHROPIC_API_KEY / ANTHROPIC_AUTH_TOKEN and leaves the caller env alone' ($kc -eq 0 -and $kText -match 'key=unset token=unset' -and $env:ANTHROPIC_API_KEY -eq 'fake-test-key')
 } finally {
-    $env:AAA_CLAUDE_EXE = ''
+    $env:RADAR_CLAUDE_EXE = ''
     $env:ANTHROPIC_API_KEY = $null
     $env:ANTHROPIC_AUTH_TOKEN = $null
     $env:PATH = $oldPath

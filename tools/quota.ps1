@@ -77,7 +77,7 @@ if (!$Agent -or $Agent -eq 'claude') {
         try {
             $authRaw = if ($ClaudeAuthFixture) { $ClaudeAuthFixture } else {
                 . (Join-Path $PSScriptRoot 'platform.ps1')
-                $exe = Get-AaaAgentExe claude
+                $exe = Get-RadarAgentExe claude
                 Read-ProcessStdout $exe 'auth status'
             }
             $a = ConvertFrom-LastJson $authRaw
@@ -91,7 +91,7 @@ if (!$Agent -or $Agent -eq 'claude') {
         try {
             $raw = if ($ClaudeFixture) { $ClaudeFixture } else {
                 . (Join-Path $PSScriptRoot 'platform.ps1')
-                $exe = Get-AaaAgentExe claude
+                $exe = Get-RadarAgentExe claude
                 if (!$exe) { throw 'claude CLI not found' }
                 Read-ProcessStdout $exe '-p /usage --output-format json'
             }
@@ -120,7 +120,7 @@ if (!$Agent -or $Agent -eq 'agy') {
         $raw = if ($AgyUsageFixture) { $AgyUsageFixture } else {
             $prevEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
             . (Join-Path $PSScriptRoot 'platform.ps1')
-            $agyExe = Get-AaaAgentExe agy; if (!$agyExe) { $agyExe = 'agy' }   # Mac: ~/.local/bin is off PATH (2026-12-02)
+            $agyExe = Get-RadarAgentExe agy; if (!$agyExe) { $agyExe = 'agy' }   # Mac: ~/.local/bin is off PATH (2026-12-02)
             # agy's eligibility check sometimes fails with a network EOF (2026-12-04, 2 of 9 parallel reads): try 3 times,
             # 2 s apart, so one blip does not make agy look unusable to tools/heartbeat.ps1.
             try {
@@ -155,7 +155,7 @@ if (!$Agent -or $Agent -eq 'agy') {
             $tierRaw = $AgyTierFixture
             if (!$tierRaw -and !$AgyUsageFixture) {
                 . (Join-Path $PSScriptRoot 'platform.ps1')
-                $tok = Get-AaaAgyAccessToken
+                $tok = Get-RadarAgyAccessToken
                 if ($tok) {
                     # curl, not Invoke-WebRequest: through the Mac's local proxy pwsh/python TLS handshakes to cloudcode-pa
                     # failed about 3 times in 4 while curl passed 6/6 (2026-12-04). The header goes in on stdin (-H @-)

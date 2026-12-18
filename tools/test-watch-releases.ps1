@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$root = Join-Path ([IO.Path]::GetTempPath()) ("aaa-w-" + [guid]::NewGuid())
+$root = Join-Path ([IO.Path]::GetTempPath()) ("radar-w-" + [guid]::NewGuid())
 $null = New-Item -ItemType Directory $root
 $script:fail = 0
 function Check($Name, [bool] $Ok) { "$(if ($Ok) { 'PASS' } else { $script:fail++; 'FAIL' }) $Name" }

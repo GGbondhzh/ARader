@@ -1,19 +1,19 @@
 #Requires -Version 7
 # The one entry point a scheduler (muse, cron, launchd, a cloud agent) calls for the daily report. Keep ASCII.
-#   pwsh -NoProfile -File tools/run-daily.ps1 -Stage sample   [-Date yyyy-MM-dd] [-Atlas <dir>] [-Agent codex|claude|agy|strata]
+#   pwsh -NoProfile -File tools/run-daily.ps1 -Stage sample   [-Date yyyy-MM-dd] [-Atlas <dir>] [-Agent codex|claude|agy]
 #       collect -> merge -> triage into ai-atlas daily/YYYY/MM/DD/raw/, advance state/last-sample.json when complete,
 #       then print the writing task (tools/prompts/daily.md with paths filled in) for the agent that runs next.
 #   pwsh -NoProfile -File tools/run-daily.ps1 -Stage finish   [-Date yyyy-MM-dd] [-Atlas <dir>] [-NoPublish] [-NoCommit]
 #       import raw/ledger-add.jsonl into leads/ (all-or-nothing), publish report.html to the desktop, rebuild and check
 #       the atlas indexes, commit only this day's files in ai-atlas. Never pushes: pushing stays a human decision.
 # The writing step in between is done by an agent (LLM) following the printed task; this script never calls a model
-# except through triage-leads.ps1. Replaces the daily part of the retired AAA heartbeat (2026-12-17).
+# except through triage-leads.ps1. Replaces the daily part of the retired heartbeat (2026-12-17).
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)] [ValidateSet('sample', 'finish')] [string] $Stage,
     [string] $Date,
     [string] $Atlas,
-    [ValidateSet('', 'codex', 'claude', 'agy', 'strata')] [string] $Agent = '',
+    [ValidateSet('', 'codex', 'claude', 'agy')] [string] $Agent = '',
     [switch] $NoPublish,
     [switch] $NoCommit,
     [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
@@ -23,7 +23,7 @@ $tools = $PSScriptRoot
 $utf8 = [Text.UTF8Encoding]::new($false)
 . (Join-Path $tools 'atlas.ps1')
 $Atlas = Get-AtlasRoot $Atlas
-if (!$Date) {   # report dates follow Sydney, as in the AAA years
+if (!$Date) {   # report dates follow Sydney
     $zone = [TimeZoneInfo]::FindSystemTimeZoneById('AUS Eastern Standard Time')
     $Date = [TimeZoneInfo]::ConvertTime($Now, $zone).ToString('yyyy-MM-dd')
 }

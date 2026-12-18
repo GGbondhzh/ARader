@@ -39,7 +39,7 @@
 | dispatch / quota / platform | `tools/test-dispatch.ps1`、`tools/test-platform.ps1` |
 | 文档 | `tools/check-docs.ps1` |
 
-已知：`test-discover` 里「Score-tiered Round-Robin」一项在拆分前就失败（AAA 2026-12-17 基线），未修。
+已知：`test-discover` 里「Score-tiered Round-Robin」一项在 2026-12-17 拆分前就失败，未修。
 
 ## 迭代原则
 
